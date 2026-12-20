@@ -7,13 +7,44 @@ final class PlainRow: NSTableRowView {
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 }
 
+/// Only live drags from this library can move notes. No IDs, titles, or
+/// contents are exposed on the system dragging pasteboard.
+final class NoteDrag: NSObject, NSDraggingSource {
+    static let type = NSPasteboard.PasteboardType("plus.aimo.jotfinch.note-selection")
+    let owner: UUID
+    let ids: Set<String>
+    var finished: (() -> Void)?
+    init(owner: UUID, ids: Set<String>) {
+        self.owner = owner
+        self.ids = ids
+    }
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        finished?()
+    }
+}
+
+final class ImageDropPane: Paper {
+    var accept: ((NSDraggingInfo,Bool) -> NSDragOperation)?
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { accept?(sender,false) ?? [] }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { !draggingEntered(sender).isEmpty }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { !(accept?(sender,true) ?? []).isEmpty }
+}
+
 final class LibraryTable: NSTableView {
     var menuAt: ((Int) -> NSMenu?)?
     var activate: ((Int,Int) -> Void)?
+    var beginNoteDrag: ((IndexSet) -> NoteDrag?)?
+    var accept: ((NSDraggingInfo,Int,Bool) -> NSDragOperation)?
+    private var anchorRow: Int?
+    private var pressed: (index:Int, point:NSPoint)?
+    private var activeDrag: NoteDrag?
 
-    // A selected row can be opened again after navigating back. AppKit's
-    // selection-change delegate alone doesn't receive that second click.
     override func mouseDown(with event: NSEvent) {
+        pressed = nil
         let point = convert(event.locationInWindow,from:nil)
         let index = row(at:point)
         guard index >= 0, let activate else { super.mouseDown(with:event); return }
@@ -27,8 +58,51 @@ final class LibraryTable: NSTableView {
         }
         guard delegate?.tableView?(self,shouldSelectRow:index) != false else { return }
         window?.makeFirstResponder(self)
-        selectRowIndexes(IndexSet(integer:index),byExtendingSelection:false)
-        activate(index,event.clickCount)
+        if allowsMultipleSelection && event.modifierFlags.contains(.shift) {
+            let base = min(numberOfRows-1,max(0,anchorRow ?? selectedRow))
+            let run = IndexSet(integersIn:min(index,base)...max(index,base))
+            selectRowIndexes(run,byExtendingSelection:event.modifierFlags.contains(.command))
+            return
+        }
+        anchorRow = index
+        if allowsMultipleSelection && event.modifierFlags.contains(.command) {
+            if isRowSelected(index) { deselectRow(index) }
+            else { selectRowIndexes(IndexSet(integer:index),byExtendingSelection:true) }
+            return
+        }
+        if allowsMultipleSelection && beginNoteDrag != nil {
+            // Delay collapsing a group or opening a single-column editor until
+            // mouse-up, so the entire selection can be dragged onto a folder.
+            if !isRowSelected(index) { selectRowIndexes(IndexSet(integer:index),byExtendingSelection:false) }
+            pressed = (index,point)
+        } else {
+            selectRowIndexes(IndexSet(integer:index),byExtendingSelection:false)
+            activate(index,event.clickCount)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let pressed else { super.mouseUp(with:event); return }
+        self.pressed = nil
+        let row = row(at:convert(event.locationInWindow,from:nil))
+        guard row == pressed.index, row < numberOfRows else { return }
+        selectRowIndexes(IndexSet(integer:row),byExtendingSelection:false)
+        activate?(row,event.clickCount)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let pressed else { super.mouseDragged(with:event); return }
+        let point = convert(event.locationInWindow,from:nil)
+        guard hypot(point.x-pressed.point.x,point.y-pressed.point.y) >= 4,
+              let source = beginNoteDrag?(selectedRowIndexes) else { return }
+        self.pressed = nil
+        activeDrag = source
+        let item = NSPasteboardItem()
+        item.setString("move",forType:NoteDrag.type)
+        let dragged = NSDraggingItem(pasteboardWriter:item)
+        let symbol = icon(source.ids.count > 1 ? "doc.on.doc.fill" : "doc.fill",size:28)
+        dragged.setDraggingFrame(NSRect(x:point.x-12,y:point.y-15,width:28,height:32),contents:symbol)
+        beginDraggingSession(with:[dragged],event:event,source:source)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -41,6 +115,23 @@ final class LibraryTable: NSTableView {
         let index = row(at:convert(event.locationInWindow,from:nil))
         return index >= 0 ? menuAt?(index) : nil
     }
+
+    private func handleDrop(_ info: NSDraggingInfo, commit: Bool) -> NSDragOperation {
+        let index = row(at:convert(info.draggingLocation,from:nil))
+        let operation = accept?(info,index,commit) ?? []
+        if commit || operation.isEmpty { setDropRow(-1,dropOperation:.on) }
+        else if index >= 0 { setDropRow(index,dropOperation:.on) }
+        return operation
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { handleDrop(sender,commit:false) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if let event = NSApp.currentEvent, event.window === window { autoscroll(with:event) }
+        return handleDrop(sender,commit:false)
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) { setDropRow(-1,dropOperation:.on) }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { !handleDrop(sender,commit:false).isEmpty }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { !handleDrop(sender,commit:true).isEmpty }
 }
 
 final class TickButton: NSButton {
@@ -86,6 +177,7 @@ final class NoteRow: NSTableCellView {
     private let detail = label("",13,Ink.muted)
     private let date = label("",13,Ink.muted)
     private let pin = NSImageView()
+    private let thumbnail = NSImageView()
     private lazy var tick = TickButton { [weak self] in self?.toggle?() }
     private var toggle: (() -> Void)?
     private var accent = Ink.check
@@ -94,16 +186,23 @@ final class NoteRow: NSTableCellView {
 
     override init(frame: NSRect) {
         super.init(frame:frame)
-        [titleLabel,detail,date,pin,tick].forEach { addSubview($0) }
+        [titleLabel,detail,date,pin,tick,thumbnail].forEach { addSubview($0) }
         pin.image = icon("pin.fill","置顶",size:12)
         pin.contentTintColor = Ink.honey
+        thumbnail.imageScaling = .scaleProportionallyUpOrDown
+        thumbnail.wantsLayer = true
+        thumbnail.layer?.cornerRadius = 6
+        thumbnail.layer?.masksToBounds = true
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func fill(_ entry: Listing, selected: Bool, deleted: Bool, toggle: @escaping () -> Void) {
+    func fill(_ entry: Listing, query: String, snippet: String?, cover: NSImage?, selected: Bool, deleted: Bool, toggle: @escaping () -> Void) {
         self.selected = selected
         self.toggle = toggle
         let note = entry.note
+        thumbnail.image = cover
+        thumbnail.isHidden = cover == nil
+        date.isHidden = !query.isEmpty
         accent = Ink.folder(note.folder)
         pin.isHidden = !note.pinned
         let time = Date(timeIntervalSince1970:Double(note.modified)/1000)
@@ -131,6 +230,18 @@ final class NoteRow: NSTableCellView {
             detail.stringValue = note.detail.isEmpty ? Folder.named(note.folder).name : note.detail
             toolTip = note.title
         }
+        if !query.isEmpty {
+            if let snippet { detail.stringValue = snippet }
+            for field in [titleLabel,detail] {
+                let content = NSMutableAttributedString(attributedString:field.attributedStringValue)
+                let match = (content.string as NSString).range(of:query,options:[.caseInsensitive,.diacriticInsensitive])
+                if match.location != NSNotFound {
+                    content.addAttribute(.backgroundColor,value:Ink.check.withAlphaComponent(0.42),range:match)
+                    content.addAttribute(.foregroundColor,value:Ink.text,range:match)
+                    field.attributedStringValue = content
+                }
+            }
+        }
         needsLayout = true
     }
 
@@ -145,14 +256,15 @@ final class NoteRow: NSTableCellView {
     override func layout() {
         super.layout()
         let x: CGFloat = tick.isHidden ? 26 : 53
-        let right = bounds.width - 14
+        let right = bounds.width - 14 - (thumbnail.isHidden ? 0 : 69)
         let mid = bounds.height/2
+        thumbnail.frame = NSRect(x:bounds.width-73,y:mid-22,width:60,height:44)
         tick.frame = NSRect(x:20,y:mid-16,width:31,height:32)
         titleLabel.frame = NSRect(x:x,y:mid,width:max(0,right-x-(pin.isHidden ? 0:19)),height:22)
         pin.frame = NSRect(x:right-14,y:mid+4,width:14,height:14)
         let dateWidth = max(43,ceil(date.intrinsicContentSize.width)+6)
         date.frame = NSRect(x:x,y:mid-21,width:dateWidth,height:18)
-        let start = date.frame.maxX+7
+        let start = date.isHidden ? x : date.frame.maxX+7
         detail.frame = NSRect(x:start,y:mid-21,width:max(0,right-start),height:18)
     }
 }

@@ -17,8 +17,24 @@ final class BodyView: NSTextView {
     var blocks = [Block(type: .title)]
     var onChange: (([Block]) -> Void)?
     var loadImage: ((String) -> URL?)?
+    var pasteSource: () -> NSPasteboard = { .general }
+    var importImages: ((NSPasteboard) throws -> [String])?
+    var importFailed: ((Error) -> Void)?
+    private var dropMarker: NSRect? {
+        didSet {
+            if let oldValue { setNeedsDisplay(oldValue) }
+            if let dropMarker { setNeedsDisplay(dropMarker) }
+        }
+    }
     var onCommit: (() -> Void)?
     var compact = false
+    private(set) var preview: ImagePreview?
+    private var pressedImage: ImageHit?
+    private var highlightedImage: NSRange?
+    private var imageWidth: CGFloat = 0
+    private var availableImageWidth: CGFloat {
+        max(100,min(compact ? 210 : 410,bounds.width-textContainerInset.width*2-24))
+    }
     private var undoSteps = [Draft]()
     private var redoSteps = [Draft]()
     private var rendering = false
@@ -52,6 +68,7 @@ final class BodyView: NSTextView {
         view.autoresizingMask = [.width]
         view.textContainer?.widthTracksTextView = true
         view.textContainer?.containerSize = NSSize(width: 440, height: CGFloat.greatestFiniteMagnitude)
+        view.registerForDraggedTypes(view.acceptableDragTypes)
         view.addSubview(view.gutter)
         view.setAccessibilityLabel("备忘录正文")
         return view
@@ -76,7 +93,8 @@ final class BodyView: NSTextView {
 
     private func thumbnail(for id: String) -> NSAttributedString {
         let picture = NSTextAttachment()
-        let maxWidth: CGFloat = max(100, min(compact ? 210 : 410, bounds.width - textContainerInset.width * 2 - 24))
+        let maxWidth = availableImageWidth
+        imageWidth = maxWidth
         if let file = loadImage?(id),
            let src = CGImageSourceCreateWithURL(file as CFURL, nil),
            let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
@@ -91,18 +109,36 @@ final class BodyView: NSTextView {
             picture.image = icon("photo.badge.arrow.down", "待下载图片", size: 28)
         }
         if let image = picture.image { picture.bounds = NSRect(origin: .zero, size: image.size) }
-        return NSAttributedString(attachment: picture)
+        let image = NSMutableAttributedString(attachment:picture)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.paragraphSpacing = compact ? 8 : 13
+        image.addAttribute(.paragraphStyle,value:paragraph,range:NSRange(location:0,length:image.length))
+        return image
     }
 
     func load(_ next: [Block], reset: Bool) {
         guard !hasMarkedText() else { return }
-        if reset { undoSteps.removeAll(); redoSteps.removeAll(); lastEdit = .distantPast }
+        if reset { closePreview(); pressedImage = nil; undoSteps.removeAll(); redoSteps.removeAll(); lastEdit = .distantPast }
         blocks = next.isEmpty ? [Block(type: .title)] : next
         render(reset ? NSRange(location: 0, length: 0) : selectedRange())
         if reset { scroll(.zero) }
     }
 
+    func fitImages() {
+        guard !inLiveResize, !hasMarkedText(), !rendering, imageWidth > 0,
+              availableImageWidth != imageWidth, blocks.contains(where:{ $0.type == .image }) else { return }
+        let previous = highlightedImage
+        render(selectedRange())
+        highlightedImage = previous
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        fitImages()
+    }
+
     private func render(_ selection: NSRange) {
+        clearHighlight()
         rendering = true
         defer { rendering = false }
         let result = NSMutableAttributedString(string: "")
@@ -208,6 +244,7 @@ final class BodyView: NSTextView {
         guard !rendering, isEditable else { return }
         if hasMarkedText() { markedDuringEdit = true; return }
         markedDuringEdit = false
+        clearHighlight()
         let ranges = lineRanges()
         let current = min(currentLine(lastSelection.location), max(blocks.count - 1,0))
         let offset = ranges.count - blocks.count
@@ -226,7 +263,7 @@ final class BodyView: NSTextView {
             updated.append(b)
         }
         if updated != blocks {
-            snapshot(before, typing: offset == 0)
+            snapshot(before,typing:offset == 0 && lastSelection.length == 0)
             blocks = updated
             if offset != 0 { render(selectedRange()) }
             onChange?(blocks)
@@ -240,6 +277,37 @@ final class BodyView: NSTextView {
         if markedDuringEdit && !hasMarkedText() { didChangeText() }
     }
 
+    /// A standalone image is one edit. Never merge its deletion with typing
+    /// adjacent text or leave the paragraph separator behind as a blank row.
+    private func deleteImage(backward: Bool) -> Bool {
+        guard isEditable, !hasMarkedText() else { return false }
+        let previous = draft
+        let selection = previous.range
+        guard selection.length <= 1 else { return false }
+        let lines = lineRanges()
+        var index = currentLine(selection.location)
+        guard blocks.indices.contains(index), lines.count == blocks.count else { return false }
+        if backward, selection.length == 0, selection.location == lines[index].location, index > 0 {
+            index -= 1
+        } else {
+            let position = lines[index].location + ((backward && selection.length == 0) ? 1 : 0)
+            guard selection.location == position else { return false }
+        }
+        guard blocks[index].type == .image, lines[index].length == 1 else { return false }
+        blocks.remove(at:index)
+        if blocks.isEmpty { blocks.append(Block()) }
+        finish(previous,selection:NSRange(location:lines[index].location,length:0))
+        return true
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        if isEditable, !deleteImage(backward:true) { super.deleteBackward(sender) }
+    }
+
+    override func deleteForward(_ sender: Any?) {
+        if isEditable, !deleteImage(backward:false) { super.deleteForward(sender) }
+    }
+
     override func insertNewline(_ sender: Any?) {
         guard isEditable else { return }
         let i = currentLine(selectedRange().location)
@@ -248,11 +316,128 @@ final class BodyView: NSTextView {
         } else { super.insertNewline(sender) }
     }
 
+    // Finder advertises both a file URL and plain text with the display name.
+    // Give the file representation priority in every entry point, even when
+    // AppKit selected a different representation for the paste command.
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        ImageImport.readableTypes + super.readablePasteboardTypes
+    }
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        ImageImport.readableTypes + super.acceptableDragTypes
+    }
+
+    override func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(paste(_:)) { return isEditable }
+        return super.validateMenuItem(item)
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)) { return isEditable }
+        return super.validateUserInterfaceItem(item)
+    }
+
     override func paste(_ sender: Any?) {
-        guard isEditable, let value = NSPasteboard.general.string(forType: .string) else { return }
-        let clean = value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .replacingOccurrences(of: "\0", with: "")
-        insertText(clean, replacementRange: selectedRange())
+        guard isEditable else { return }
+        _ = readSelection(from:pasteSource())
+    }
+
+    override func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        readSelection(from:board)
+    }
+
+    override func readSelection(from board: NSPasteboard) -> Bool {
+        guard isEditable else { return false }
+        if hasMarkedText() { unmarkText() }
+        if ImageImport.canRead(board) { return insertImages(from:board,at:selectedRange()) }
+        guard let value = board.string(forType:.string) else { return false }
+        let clean = value.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n")
+            .replacingOccurrences(of:"\0",with:"").replacingOccurrences(of:"\u{fffc}",with:"")
+        guard !clean.isEmpty else { return false }
+        insertText(clean,replacementRange:selectedRange())
+        return true
+    }
+
+    private func insertImages(from board: NSPasteboard, at range: NSRange) -> Bool {
+        guard isEditable, !hasMarkedText(), let importImages else { return false }
+        do {
+            let ids = try importImages(board)
+            return addImages(ids,replacing:range)
+        } catch {
+            importFailed?(error)
+            return false
+        }
+    }
+
+    private func dropIndex(_ sender: NSDraggingInfo) -> Int {
+        let point = convert(sender.draggingLocation,from:nil)
+        return min(source.length,characterIndexForInsertion(at:point))
+    }
+
+    private func acceptsImages(_ sender: NSDraggingInfo) -> Bool {
+        isEditable && !hasMarkedText() && importImages != nil && sender.draggingSourceOperationMask.contains(.copy)
+    }
+
+    private func trackImages(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard acceptsImages(sender) else { dropMarker = nil; return [] }
+        let index = dropIndex(sender)
+        if let window {
+            let cursor = firstRect(forCharacterRange:NSRange(location:index,length:0),actualRange:nil)
+            let local = convert(window.convertFromScreen(cursor),from:nil)
+            dropMarker = NSRect(x:local.minX,y:local.minY,width:2,height:max(18,min(40,local.height)))
+        }
+        return .copy
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if ImageImport.canRead(sender.draggingPasteboard) { return trackImages(sender) }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if ImageImport.canRead(sender.draggingPasteboard) {
+            if let event = NSApp.currentEvent, event.window === window { autoscroll(with:event) }
+            return trackImages(sender)
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        dropMarker = nil
+        super.draggingExited(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if ImageImport.canRead(sender.draggingPasteboard) { return acceptsImages(sender) }
+        return super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        dropMarker = nil
+        let board = sender.draggingPasteboard
+        guard ImageImport.canRead(board) else { return super.performDragOperation(sender) }
+        guard acceptsImages(sender) else { return false }
+        // A drop inserts at the mouse. A selection elsewhere is never deleted.
+        let range = NSRange(location:dropIndex(sender),length:0)
+        guard insertImages(from:board,at:range) else { return false }
+        window?.makeFirstResponder(self)
+        return true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if let marker = dropMarker { Ink.honey.setFill(); marker.fill() }
+        if let range = highlightedImage, NSMaxRange(range) <= source.length,
+           let manager = layoutManager, let container = textContainer {
+            let glyphs = manager.glyphRange(forCharacterRange:range,actualCharacterRange:nil)
+            let origin = textContainerOrigin
+            let rect = manager.boundingRect(forGlyphRange:glyphs,in:container)
+                .offsetBy(dx:origin.x,dy:origin.y).insetBy(dx:-2,dy:-2)
+            Ink.check.setStroke()
+            let path = NSBezierPath(roundedRect:rect,xRadius:5,yRadius:5)
+            path.lineWidth = 3
+            path.stroke()
+        }
     }
 
     func formatBlock(_ kind: Block.Kind) {
@@ -287,14 +472,69 @@ final class BodyView: NSTextView {
         finish(prev)
     }
 
-    func addImage(_ id: String) {
-        guard isEditable && !hasMarkedText() else { return }
-        let prev = draft
-        let i = min(currentLine(prev.range.location),blocks.count-1)
-        blocks.insert(Block(type: .image, attachmentId: id), at: i+1)
-        if i+2 == blocks.count { blocks.append(Block()) }
-        let start = lineRanges()[i]
-        finish(prev, selection: NSRange(location: NSMaxRange(start)+3,length:0))
+    /// Each image occupies one paragraph in the shared document. Keep the
+    /// two outer fragments of a replacement with their original formatting,
+    /// plus the IDs of all paragraphs not split by this edit.
+    @discardableResult
+    func addImages(_ ids: [String], replacing range: NSRange) -> Bool {
+        guard isEditable, !hasMarkedText(), !ids.isEmpty, range.location <= source.length,
+              range.length <= source.length - range.location else { return false }
+        let before = draft
+        let lines = lineRanges()
+        let first = currentLine(range.location)
+        let last = currentLine(NSMaxRange(range))
+        guard lines.count == blocks.count, blocks.indices.contains(first), blocks.indices.contains(last) else { return false }
+
+        func fragment(_ i: Int, from start: Int, to end: Int) -> Block? {
+            guard end > start else { return nil }
+            let part = NSRange(location:start,length:end-start)
+            var result = blocks[i]
+            if result.type == .image && start > lines[i].location {
+                result = Block(id:result.id)
+            }
+            result.runs = extracted(part)
+            return result
+        }
+
+        let left = fragment(first,from:lines[first].location,to:range.location)
+        var right = fragment(last,from:NSMaxRange(range),to:NSMaxRange(lines[last]))
+        if let left, right?.id == left.id { right?.id = newID() }
+        var inserted = [Block]()
+        if let left { inserted.append(left) }
+        inserted += ids.map { Block(type:.image,attachmentId:$0) }
+        let afterImages = first + inserted.count
+        if let right { inserted.append(right) }
+        blocks.replaceSubrange(first...last,with:inserted)
+        if afterImages == blocks.count { blocks.append(Block()) }
+
+        // UTF-16: every attachment is one object character plus a newline.
+        let caret = lines[first].location + (left == nil ? 0 : range.location - lines[first].location + 1) + 2 * ids.count
+        finish(before,selection:NSRange(location:caret,length:0))
+        onCommit?()
+        return true
+    }
+
+    func clearHighlight() {
+        layoutManager?.removeTemporaryAttribute(.backgroundColor,forCharacterRange:NSRange(location:0,length:source.length))
+        if highlightedImage != nil { highlightedImage = nil; needsDisplay = true }
+    }
+
+    func highlight(_ term: String, in id: String) {
+        clearHighlight()
+        guard !term.isEmpty, !hasMarkedText(), let index = blocks.firstIndex(where:{ $0.id == id }) else { return }
+        let lines = lineRanges()
+        guard lines.indices.contains(index) else { return }
+        let range = lines[index]
+        let match = source.range(of:term,options:[.caseInsensitive,.diacriticInsensitive],range:range)
+        if match.location != NSNotFound {
+            layoutManager?.addTemporaryAttribute(.backgroundColor,value:Ink.select,forCharacterRange:match)
+            setSelectedRange(NSRange(location:match.location,length:0))
+            scrollRangeToVisible(match)
+        } else if blocks[index].type == .image {
+            highlightedImage = range
+            focusBlock(id)
+            needsDisplay = true
+        }
     }
 
     func focusBlock(_ id: String) {
@@ -366,8 +606,105 @@ final class BodyView: NSTextView {
         return true
     }
 
+    private struct ImageHit {
+        let id: String
+        let range: NSRange
+        let rect: NSRect
+        let image: NSImage
+    }
+
+    private func imageHit(at point: NSPoint) -> ImageHit? {
+        guard let manager = layoutManager, let container = textContainer, source.length > 0 else { return nil }
+        let origin = textContainerOrigin
+        let relative = NSPoint(x:point.x-origin.x,y:point.y-origin.y)
+        let glyph = manager.glyphIndex(for:relative,in:container)
+        guard glyph < manager.numberOfGlyphs else { return nil }
+        let index = manager.characterIndexForGlyph(at:glyph)
+        guard index < source.length,
+              let attachment = textStorage?.attribute(.attachment,at:index,effectiveRange:nil) as? NSTextAttachment,
+              let image = attachment.image else { return nil }
+        let rect = manager.boundingRect(forGlyphRange:NSRange(location:glyph,length:1),in:container)
+        let row = currentLine(index)
+        guard rect.contains(relative), blocks.indices.contains(row), let id = blocks[row].attachmentId else { return nil }
+        return ImageHit(id:id,range:NSRange(location:index,length:1),
+                        rect:rect.offsetBy(dx:origin.x,dy:origin.y),image:image)
+    }
+
+    private func useImage(_ id: String, action: (ImageFile) throws -> Void) {
+        do {
+            guard blocks.contains(where:{ $0.attachmentId == id }), let url = loadImage?(id) else {
+                throw ImageImport.ImportError.unavailable
+            }
+            try action(ImageFile(id:id,url:url))
+        } catch { importFailed?(error) }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { closePreview() }
+        super.viewWillMove(toWindow:newWindow)
+    }
+
+    func closePreview() {
+        preview?.close()
+        preview = nil
+    }
+
+    private func previewImage(_ id: String) {
+        useImage(id) { file in
+            closePreview()
+            let panel = try ImagePreview(file:file)
+            preview = panel
+            panel.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let hit = imageHit(at:convert(event.locationInWindow,from:nil)) else { return super.menu(for:event) }
+        let menu = NSMenu()
+        let id = hit.id
+        menu.addItem(Choice("预览图片") { [weak self] in self?.previewImage(id) })
+        menu.addItem(Choice("复制原图") { [weak self] in self?.useImage(id) { try $0.copy(to:.general) } })
+        menu.addItem(Choice("图片另存为…") { [weak self] in self?.useImage(id) { try $0.saveAs() } })
+        return menu
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, !hasMarkedText(), let panel = window as? QuickPanel { panel.close(); return }
+        let range = selectedRange()
+        if event.keyCode == 49, event.modifierFlags.intersection([.command,.control,.option]).isEmpty,
+           range.length == 1, range.location < source.length, source.character(at:range.location) == 0xfffc,
+           let id = blocks[currentLine(range.location)].attachmentId {
+            previewImage(id)
+            return
+        }
+        super.keyDown(with:event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let hit = pressedImage else { super.mouseDragged(with:event); return }
+        pressedImage = nil
+        useImage(hit.id) { file in
+            let promise = ImagePromise(file:file)
+            let item = NSDraggingItem(pasteboardWriter:promise.provider())
+            item.setDraggingFrame(hit.rect,contents:hit.image)
+            beginDraggingSession(with:[item],event:event,source:promise)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if pressedImage != nil { pressedImage = nil; return }
+        super.mouseUp(with:event)
+    }
+
     override func mouseDown(with event: NSEvent) {
-        let location = convert(event.locationInWindow, from: nil)
+        let location = convert(event.locationInWindow,from:nil)
+        pressedImage = imageHit(at:location)
+        if let hit = pressedImage {
+            window?.makeFirstResponder(self)
+            setSelectedRange(hit.range)
+            if event.clickCount == 2 { previewImage(hit.id) }
+            return
+        }
         if tryToggle(location) { return }
         super.mouseDown(with: event)
         if !hasMarkedText() { resetTyping() }

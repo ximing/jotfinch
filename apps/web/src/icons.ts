@@ -1,4 +1,8 @@
 const paths: Record<string, string> = {
+  more: 'M12 2.5a9.5 9.5 0 1 1 0 19 9.5 9.5 0 1 1 0-19ZM7.5 12h.2m4.2 0h.2m4.2 0h.2',
+  history: 'M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4',
+  copy: 'M9 8h10q2 0 2 2v9q0 2-2 2H9q-2 0-2-2v-9q0-2 2-2Zm-6 8V5q0-2 2-2h10',
   sidebar: 'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16M5.8 8h.6m-.6 3h.6',
   note: 'M6 3.5h12q2 0 2 2v13q0 2-2 2H6q-2 0-2-2v-13q0-2 2-2ZM4 8h16M8 12h8m-8 4h5',
   folder: 'M3 6q0-1.7 2-1.7h4l2.4 2.5H19q2 0 2 2v9q0 1.8-2 1.8H5q-2 0-2-2ZM3 10h18',

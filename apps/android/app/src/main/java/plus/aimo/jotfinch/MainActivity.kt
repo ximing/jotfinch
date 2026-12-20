@@ -22,6 +22,10 @@ class MainActivity : Activity(), Observer {
     private var renderedScope = ""
     private var accountPanel: AlertDialog? = null
     private var pickedFor: String? = null
+    private var writingFile: String? = null
+    private var exporting = false
+    private var viewer: Dialog? = null
+    private var firstEdit = false
     private var editor: NoteEditor? = null
     private var persisted = false
     private var outstanding = 0
@@ -50,14 +54,19 @@ class MainActivity : Activity(), Observer {
             view.setPadding(pads.left,pads.top,pads.right,pads.bottom)
             insets
         }
+        adapter.swipe = ::swipe
+        adapter.select = ::toggleSelection
         renderedScope = app.space.id
         val restored = savedInstanceState?.takeIf { it.getString("space")==renderedScope }
+        pickedFor = restored?.getString("pickedFor")
+        writingFile = restored?.getString("writingFile")
         filter = LibraryFilter(
             Section.entries.firstOrNull { it.name == restored?.getString("section") } ?: Section.ALL,
             restored?.getString("folder"),
             restored?.getBoolean("tasks") ?: false,
             restored?.getString("query").orEmpty()
         )
+        adapter.selection = restored?.getStringArrayList("selection")?.toSet()
         first = restored?.getInt("first") ?: 0
         top = restored?.getInt("top") ?: 0
         home()
@@ -79,8 +88,11 @@ class MainActivity : Activity(), Observer {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("space",renderedScope)
+        outState.putString("pickedFor",pickedFor)
+        outState.putString("writingFile",writingFile)
         outState.putString("id",note?.id)
         outState.putInt("caret",editor?.selectionStart ?: 0)
+        adapter.selection?.let { outState.putStringArrayList("selection", ArrayList(it)) }
         outState.putString("folder",filter.folder)
         outState.putString("section",filter.section.name)
         outState.putBoolean("tasks",filter.tasks)
@@ -101,9 +113,15 @@ class MainActivity : Activity(), Observer {
         accountPanel?.dismiss()
         accountPanel = null
         pickedFor = null
+        viewer?.dismiss()
+        viewer = null
+        writingFile?.takeIf { it.endsWith(".zip") }?.let { java.io.File(cacheDir,it).delete() }
+        writingFile = null
+        exporting = false
         panel?.dismiss()
         panel = null
         filter = LibraryFilter()
+        adapter.selection = null
         first = 0
         top = 0
         folders = emptyList()
@@ -113,6 +131,12 @@ class MainActivity : Activity(), Observer {
         home()
     }
     override fun onStop() { app.background(this); super.onStop() }
+    override fun onDestroy() {
+        viewer?.dismiss()
+        panel?.dismiss()
+        accountPanel?.dismiss()
+        super.onDestroy()
+    }
 
     @Deprecated("Native activity navigation")
     override fun onBackPressed() {
@@ -120,6 +144,7 @@ class MainActivity : Activity(), Observer {
             failed -> toast("尚未保存，请复制内容或重试")
             editor != null -> home()
             page?.drawerOpen == true -> page?.drawer(false)
+            adapter.selection != null -> endSelection()
             filter.query.isNotEmpty() -> select(filter.copy(query = ""))
             filter != LibraryFilter() -> select(LibraryFilter())
             else -> finish()
@@ -172,6 +197,9 @@ class MainActivity : Activity(), Observer {
         val library = LibraryPage(this, adapter, filter, ::select, ::libraryMenu, ::compose,
             { folderDialog() }, ::renameFolder, { hideKeyboard() })
         page = library
+        library.endSelection = ::endSelection
+        library.moveSelection = ::moveSelection
+        library.selection(adapter.selection?.size)
         root.addView(library)
         refresh(true)
         app.trigger()
@@ -179,16 +207,77 @@ class MainActivity : Activity(), Observer {
 
     private fun libraryMenu(anchor: View) {
         val account = if (app.space.account == null) "统一登录" else "账号与同步"
-        menu(anchor, listOf(account, "新建文件夹", "搜索")) {
+        val choices = listOfNotNull(account, "新建文件夹", "搜索", "导出全部备忘为 ZIP",
+            if (!filter.trash && !filter.tasks && adapter.count > 0) "多选移动" else null)
+        menu(anchor, choices) {
             when (it) {
                 0 -> settings()
                 1 -> folderDialog()
                 2 -> page?.focusSearch()
+                3 -> export(null)
+                4 -> beginSelection(null)
             }
         }
     }
 
+    private fun swipe(id: String, pin: Boolean) {
+        app.io({
+            dao.get(id)?.takeIf { !it.deleted }?.let {
+                val before = Note.read(it.body)
+                val after = if (pin) before.copy(pinned = !it.pinned) else before.copy(deleted = true)
+                dao.save(before, after.copy(updatedAt = System.currentTimeMillis()))
+            }
+        }) {
+            if (!pin && it?.deleted == true) toast("已移到最近删除，可在侧栏恢复")
+            refresh()
+            app.trigger(true)
+        }
+    }
+
+    private fun beginSelection(firstId: String?) {
+        if (filter.trash || filter.tasks) { toast("请在备忘列表中多选"); return }
+        adapter.selection = setOfNotNull(firstId)
+        page?.selection(adapter.selection?.size)
+    }
+    private fun toggleSelection(id: String) {
+        val set = adapter.selection ?: return
+        adapter.selection = if (id in set) set - id else set + id
+        page?.selection(adapter.selection?.size)
+    }
+    private fun endSelection() {
+        adapter.selection = null
+        page?.selection(null)
+    }
+    private fun moveSelection() {
+        val owner = app.space
+        val ids = adapter.selection?.toList().orEmpty()
+        if (ids.isEmpty()) return
+        val names = listOf("") + folders
+        fun applyMove(folder: String) {
+            if (app.space !== owner) return
+            app.io({ dao.moveBatch(ids, folder) }) {
+                endSelection()
+                toast("已移动 " + it + " 条备忘")
+                refresh()
+                app.trigger(true)
+            }
+        }
+        val options = listOf("新建文件夹…") + names.map { it.ifEmpty { DEFAULT_FOLDER } }
+        panel = AlertDialog.Builder(this).setTitle("移动所选备忘").setItems(options.toTypedArray()) { _, i ->
+            if (owner !== app.space) return@setItems
+            if (i > 0) applyMove(names[i - 1])
+            else prompt("新建文件夹", "文件夹名称", "", "创建并移动") { name ->
+                folderError(name, folders)?.let { return@prompt it }
+                app.io({ dao.editFolder(null, name) }) { error ->
+                    if (error == null) applyMove(name) else toast(error)
+                }
+                null
+            }
+        }.show()
+    }
+
     private fun select(next: LibraryFilter) {
+        if (next.copy(query = "") != filter.copy(query = "")) endSelection()
         first = 0
         top = 0
         filter = next
@@ -246,7 +335,8 @@ class MainActivity : Activity(), Observer {
             if (entry == null || isDestroyed || page !== source) return@io
             val index = entry.blocks.indexOfFirst { it.id == blockId }
             openEditor(entry, true, if (index < 0) caret else entry.blocks.start(index))
-            if (index >= 0) editor?.apply {
+            if (filter.query.isNotBlank()) editor?.highlight(filter.query,blockId)
+            else if (index >= 0) editor?.apply {
                 post { if (this === editor) bringPointIntoView(selectionStart) }
             }
         }
@@ -259,6 +349,7 @@ class MainActivity : Activity(), Observer {
         generation++
         note=initial
         persisted=existing
+        firstEdit=existing
         root.removeAllViews()
         val screen=column()
         val header=row().apply {
@@ -278,15 +369,7 @@ class MainActivity : Activity(), Observer {
             val current=note
             if (current != null) save(current,current.copy(blocks=blocks))
         }
-        field.imageClick = { id ->
-            app.io({ sampledImage(file(id).path,2048) }) { bitmap ->
-                if(bitmap==null) toast("图片尚未下载") else
-                    AlertDialog.Builder(this).setView(ImageView(this).apply {
-                        adjustViewBounds=true
-                        setImageBitmap(bitmap)
-                    }).setPositiveButton("关闭",null).show()
-            }
-        }
+        field.imageClick = { id -> viewPicture(field, id) }
         screen.item(field,MATCH,0,1f)
         if (initial.deleted) {
             field.isEnabled=false
@@ -334,7 +417,9 @@ class MainActivity : Activity(), Observer {
         }
         outstanding++
         onSyncStatus(app.status)
-        app.io({ dao.save(old,current) }) { stored ->
+        val checkpoint = firstEdit && note?.id == old.id && old.blocks != current.blocks
+        if (checkpoint) firstEdit = false
+        app.io({ dao.save(old,current,checkpoint) }) { stored ->
             outstanding--
             failed=false
             if (note == current) {
@@ -388,7 +473,8 @@ class MainActivity : Activity(), Observer {
     private fun actions(id:String) {
         fun show(n:Note) {
             val options=if(n.deleted) arrayOf("恢复笔记") else
-                arrayOf(if(n.pinned) "取消置顶" else "置顶","移到文件夹","移到最近删除")
+                listOfNotNull(if(n.pinned) "取消置顶" else "置顶", "移到文件夹", "移到最近删除",
+                    "版本历史", "导出 Markdown 和图片", if (page != null && !filter.tasks) "多选移动" else null).toTypedArray()
             val owner=app.space
             panel = AlertDialog.Builder(this).setItems(options) { _, index ->
                 if (owner !== app.space) return@setItems
@@ -396,7 +482,10 @@ class MainActivity : Activity(), Observer {
                     n.deleted -> save(n,n.copy(deleted=false),true)
                     index==0 -> save(n,n.copy(pinned=!n.pinned))
                     index==1 -> move(n)
-                    else -> save(n,n.copy(deleted=true),true)
+                    index==2 -> save(n,n.copy(deleted=true),true)
+                    index==3 -> history(n.id)
+                    index==4 -> export(n.id)
+                    else -> beginSelection(n.id)
                 }
             }.show()
         }
@@ -537,35 +626,124 @@ class MainActivity : Activity(), Observer {
         }
     }
 
+    private fun history(id: String) {
+        val owner = app.space
+        app.io({ dao.versions(id) }) { versions ->
+            if (versions.isEmpty()) { toast("这篇备忘暂无历史版本"); return@io }
+            val times = SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA)
+            val labels = versions.map { times.format(Date(it.savedAt)) + "  " + it.title.take(30) }
+            panel = AlertDialog.Builder(this).setTitle("本机版本历史 · 最近 20 版")
+                .setItems(labels.toTypedArray()) { _, index ->
+                    if (owner === app.space) previewVersion(owner, id, versions[index].key)
+                }.setNegativeButton("关闭", null).show()
+        }
+    }
+
+    private fun previewVersion(owner: Workspace, id: String, key: Long) {
+        app.io({ dao.version(id,key)?.let { Note.read(it.body) } }) { past ->
+            if (past == null) { toast("该版本已过期"); return@io }
+            val body = past.blocks.joinToString("\n") {
+                when (it.type) {
+                    "image" -> "［图片］"
+                    "check" -> (if (it.checked) "☑ " else "☐ ") + it.plain
+                    else -> it.plain
+                }
+            }
+            panel = AlertDialog.Builder(this).setTitle("恢复前会备份当前正文")
+                .setMessage(body).setNegativeButton("取消", null).setPositiveButton("恢复此版本") { _, _ ->
+                    if (owner !== app.space) return@setPositiveButton
+                    app.io({ dao.restore(id, key) }) { restored ->
+                        if (restored == null) toast("版本不可用，请刷新后重试")
+                        else {
+                            if (note?.id == id) openEditor(restored,true) else refresh()
+                            toast("已恢复，原正文保留在版本历史中")
+                            app.trigger(true)
+                        }
+                    }
+                }.show()
+        }
+    }
+
+    private fun viewPicture(field: NoteEditor, id: String) {
+        hideKeyboard()
+        val owner = app.space
+        app.io({ file(id).mime()?.let { it to sampledImage(file(id).path, 2560) } }) { result ->
+            if (field !== editor || isDestroyed) return@io
+            val bitmap = result?.second
+            if (bitmap == null) { toast("图片尚未下载或已损坏"); return@io }
+            viewer?.dismiss()
+            viewer = pictureDialog(bitmap, copy = {
+                if (owner === app.space) app.io({
+                    runCatching { clipboardImage(file(id), result.first) }.getOrNull()
+                }) { uri ->
+                    if (uri == null || runCatching { copyPicture(uri) }.isFailure) toast("复制图片失败")
+                    else toast("已复制图片")
+                }
+            }, export = {
+                if (owner === app.space) saveAs(id, result.first, "Jotfinch-" + id.take(8) + "." + result.first.suffix())
+            }).also { it.show() }
+        }
+    }
+
+    private fun export(id: String?) {
+        if (exporting || writingFile != null) return
+        exporting = true
+        toast(if (id == null) "正在打包全部备忘，不含最近删除" else "正在打包备忘与原图")
+        app.io({ runCatching { makeArchive(cacheDir, id) } }) { archive ->
+            exporting = false
+            if (isDestroyed) { archive.getOrNull()?.delete(); return@io }
+            archive.fold({ saveAs(it.name, "application/zip", "Jotfinch.zip") }, {
+                toast(when (it) {
+                    is MissingPicture -> "有原图未下载或损坏，未导出。请同步后重试"
+                    is NoSuchElementException -> "没有可导出的备忘"
+                    else -> "导出失败，请检查存储空间后重试"
+                })
+            })
+        }
+    }
+
+    private fun saveAs(key: String, mime: String, suggested: String) {
+        if (writingFile != null) return
+        writingFile = key
+        pickedFor = renderedScope
+        try {
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = mime
+                putExtra(Intent.EXTRA_TITLE, suggested)
+            }, 45)
+        } catch (_: ActivityNotFoundException) {
+            if (key.endsWith(".zip")) java.io.File(cacheDir,key).delete()
+            writingFile = null
+            toast("找不到系统文件选择器")
+        }
+    }
+
     @Deprecated("Document picker")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
-        val uri=data?.data ?: return
-        val field=editor ?: return
-        if(requestCode!=44 || resultCode!=RESULT_OK || pickedFor != app.space.id) return
-        pickedFor=null
-        app.io({ runCatching { importImage(uri) }.getOrNull() }) { id ->
-            if (id == null) toast("请选择 10 MiB 内的 PNG、JPEG 或 WebP 图片")
-            else if (field === editor) field.insertImage(id)
+        if (pickedFor != app.space.id || requestCode !in 44..45) return
+        pickedFor = null
+        val uri = data?.data?.takeIf { resultCode == RESULT_OK && it.scheme == "content" }
+        if (requestCode == 45) {
+            val key = writingFile ?: return
+            writingFile = null
+            app.io({
+                val temporary = key.endsWith(".zip")
+                val source = if (temporary) java.io.File(cacheDir,key) else file(key)
+                try {
+                    if (uri != null) runCatching { writeDocument(source, uri) }.isSuccess else null
+                } finally { if (temporary) source.delete() }
+            }) { ok -> if (ok != null) toast(if (ok) "已保存文件" else "保存失败，请检查目标位置") }
+            return
         }
-    }
-    private fun Workspace.importImage(uri:Uri):String {
-        require(uri.scheme=="content")
-        val id=uid()
-        val file=file(id)
-        try {
-            requireNotNull(contentResolver.openInputStream(uri)).use { input ->
-                file.outputStream().use { input.limitedCopy(it) }
-            }
-            val options=BitmapFactory.Options().apply { inJustDecodeBounds=true }
-            BitmapFactory.decodeFile(file.path,options)
-            require(options.outWidth>0 && options.outHeight>0 && options.outMimeType in
-                setOf("image/png","image/jpeg","image/webp"))
-            dao.queue(Media(id, options.outMimeType, true))
-            return id
-        } catch (e:Exception) {
-            file.delete()
-            throw e
+        val field = editor ?: return
+        if (uri == null) return
+        app.io({ runCatching {
+            stageImages(this@MainActivity,listOf(uri), false).single().also { dao.queue(it) }
+        }.getOrNull() }) { media ->
+            if (media == null) toast("请选择 10 MiB 内的 PNG、JPEG 或 WebP 图片")
+            else if (field === editor) field.insertImage(media.id)
         }
     }
 }

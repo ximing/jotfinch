@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 private final class Shade: Paper {
     var closeDrawer: (() -> Void)?
@@ -23,7 +24,7 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
 
     private let sidebar = Paper(Ink.sidebar)
     private let divider = Paper(Ink.line)
-    private let list = Paper(Ink.pane)
+    private let list = ImageDropPane(Ink.pane)
     private let shade = Shade(NSColor.black.withAlphaComponent(0.2))
     private let brand = label("Jotfinch",19,Ink.text,weight:.semibold)
     private let listTitle = label("",25,Ink.text,weight:.bold)
@@ -71,6 +72,170 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
     private lazy var desktops = Pill("桌面便签",symbol:"rectangle.on.rectangle") { [weak self] button in
         guard let self else { return }
         button.show(self.host.desktopMenu())
+    }
+
+    // Lifetime is exactly one library/account. Decode only visible photo cards,
+    // never full-size attachments, and let AppKit reclaim this cache on demand.
+    private let covers: NSCache<NSString,NSImage> = {
+        let cache = NSCache<NSString,NSImage>()
+        cache.countLimit = 36
+        cache.totalCostLimit = 2 * 1024 * 1024
+        return cache
+    }()
+
+    private func cover(for entry: Listing) -> NSImage? {
+        guard entry.task == nil, entry.note.title == "图片",
+              let block = try? host.store.record(entry.note.id)?.note.blocks.first(where:{ !$0.summary.isEmpty }),
+              block.type == .image, let id = block.attachmentId else { return nil }
+        if let cached = covers.object(forKey:id as NSString) { return cached }
+        guard let url = try? host.store.imageURL(id), FileManager.default.fileExists(atPath:url.path) else {
+            host.sync.want(id)
+            return nil
+        }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL,nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(source,0,[
+                kCGImageSourceCreateThumbnailFromImageAlways:true,
+                kCGImageSourceCreateThumbnailWithTransform:true,
+                kCGImageSourceThumbnailMaxPixelSize:128
+              ] as CFDictionary) else { return nil }
+        let image = NSImage(cgImage:cg,size:NSSize(width:cg.width,height:cg.height))
+        covers.setObject(image,forKey:id as NSString,cost:cg.bytesPerRow * cg.height)
+        return image
+    }
+
+    func refreshCovers() {
+        let visible = items.rows(in:items.visibleRect)
+        if visible.location != NSNotFound && visible.length > 0 {
+            items.reloadData(forRowIndexes:IndexSet(integersIn:visible.location..<NSMaxRange(visible)),
+                             columnIndexes:IndexSet(integer:0))
+        }
+    }
+
+    private var selectedIDs = Set<String>()
+    private lazy var moveSelection = Pill("移动所选",help:"批量移动备忘") { [weak self] sender in
+        guard let self else { return }
+        sender.show(self.moveMenu(for:self.selectedIDs))
+    }
+
+    private func updateSelection() {
+        selectedIDs = tasks ? [] : ids(at:items.selectedRowIndexes)
+        let batch = selectedIDs.count > 1
+        create.isHidden = batch
+        moveSelection.isHidden = !batch
+        count.stringValue = batch ? "已选 \(selectedIDs.count) 条备忘" : (tasks
+            ? "\(entries.count) 项待办 · \(entries.filter { $0.task?.checked == true }.count) 项已完成"
+            : "\(entries.count) 条备忘")
+        refreshHighlight()
+    }
+
+    private func ids(at rows: IndexSet) -> Set<String> {
+        Set(rows.compactMap { entries.indices.contains($0) ? entries[$0].note.id : nil })
+    }
+
+    private func moveMenu(for ids: Set<String>) -> NSMenu {
+        let menu = NSMenu()
+        for name in [""] + ((try? host.store.folders()) ?? []) {
+            menu.addItem(Choice(Folder.named(name).name) { [weak self] in self?.move(ids,to:name) })
+        }
+        menu.addItem(.separator())
+        menu.addItem(Choice("新建文件夹…") { [weak self] in
+            guard let self, let name = self.host.promptFolder() else { return }
+            self.move(ids,to:name)
+        })
+        return menu
+    }
+
+    private func batchMenu() -> NSMenu {
+        let menu = NSMenu()
+        let ids = selectedIDs
+        let move = NSMenuItem(title:"移动 \(ids.count) 条备忘到",action:nil,keyEquivalent:"")
+        move.submenu = moveMenu(for:ids)
+        menu.addItem(move)
+        menu.addItem(Choice("导出所选备忘…") { [weak self] in
+            guard let self, self.editor.scope == self.host.scope else { return }
+            let notes = self.entries.filter { ids.contains($0.note.id) }
+                .compactMap { try? self.host.store.record($0.note.id)?.note }
+            if !notes.isEmpty { self.host.exportNotes(notes) }
+        })
+        return menu
+    }
+
+    private func move(_ ids: Set<String>, to name: String) {
+        guard editor.scope == host.scope else { return }
+        do {
+            try host.moveNotes(ids,to:name)
+            selectedIDs = []
+            select(.named(name))
+        } catch { host.fail(error) }
+    }
+
+    private func prepareDrops() {
+        moveSelection.tint = Ink.select
+        moveSelection.contentTintColor = Ink.honey
+        moveSelection.isHidden = true
+        list.addSubview(moveSelection)
+        list.registerForDraggedTypes(ImageImport.readableTypes)
+        items.registerForDraggedTypes(ImageImport.readableTypes)
+        folders.registerForDraggedTypes([NoteDrag.type] + ImageImport.readableTypes)
+        list.accept = { [weak self] info,commit in
+            guard let self else { return [] }
+            return self.acceptImages(info,into:self.filter,commit:commit)
+        }
+        items.accept = { [weak self] info,_,commit in
+            guard let self else { return [] }
+            return self.acceptImages(info,into:self.filter,commit:commit)
+        }
+        items.beginNoteDrag = { [weak self] rows in
+            guard let self, !self.tasks, self.filter != .trash else { return nil }
+            let ids = self.ids(at:rows)
+            guard !ids.isEmpty else { return nil }
+            let payload = NoteDrag(owner:self.host.scope,ids:ids)
+            if !self.wide {
+                self.setDrawer(true)
+                payload.finished = { [weak self] in self?.setDrawer(false) }
+            }
+            return payload
+        }
+        folders.accept = { [weak self] info,index,commit in
+            guard let self, self.locations.indices.contains(index),
+                  case let .named(name) = self.locations[index] else { return [] }
+            if let source = info.draggingSource as? NoteDrag {
+                guard source.owner == self.host.scope, self.editor.scope == source.owner,
+                      info.draggingSourceOperationMask.contains(.move) else { return [] }
+                if commit { self.move(source.ids,to:name) }
+                return .move
+            }
+            return self.acceptImages(info,into:.named(name),commit:commit)
+        }
+    }
+
+    func acceptImages(_ info: NSDraggingInfo, into folder: Folder, commit: Bool) -> NSDragOperation {
+        guard editor.scope == host.scope, folder != .trash, info.draggingSourceOperationMask.contains(.copy),
+              ImageImport.canRead(info.draggingPasteboard) else { return [] }
+        if !commit { return .copy }
+        do {
+            let ids = try ImageImport.importImages(from:info.draggingPasteboard,into:host.store)
+            guard !ids.isEmpty else { return [] }
+            var note = Note(folder:folder.editableName ?? "",pinned:folder == .pinned,
+                            blocks:ids.map { Block(type:.image,attachmentId:$0) })
+            note.blocks.append(Block())
+            host.save(note)
+            filter = folder
+            search.stringValue = ""
+            selectedIDs = []
+            tasks = false
+            creating = false
+            editor.present(note)
+            reload()
+            openEditor()
+            editor.body.focusBlock(note.blocks.last!.id)
+            return .copy
+        } catch { editor.body.importFailed?(error); return [] }
+    }
+
+    func refreshSearchIfNeeded() {
+        guard !search.stringValue.isEmpty else { return }
+        reload(selectFirst:entries.isEmpty && !creating && window?.firstResponder !== editor.body)
     }
 
     init(host: App) {
@@ -130,8 +295,10 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         }
         items.menuAt = { [weak self] row in
             guard let self, self.entries.indices.contains(row) else { return nil }
+            if self.selectedIDs.count > 1 && self.items.isRowSelected(row) { return self.batchMenu() }
             return self.host.noteMenu(id:self.entries[row].note.id)
         }
+        prepareDrops()
         updateDesktop()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -183,6 +350,7 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         middleScroll.frame = NSRect(x:inset,y:bottom,width:bar,height:max(0,h-166-bottom))
         let plus: CGFloat = single ? 54 : 46
         create.frame = NSRect(x:floor((mid-plus)/2),y:13,width:plus,height:plus)
+        moveSelection.frame = NSRect(x:floor(mid/2)-57,y:17,width:114,height:38)
         empty.frame = NSRect(x:inset,y:(h-115)/2,width:bar,height:23)
         folders.tableColumns.first?.width = leftScroll.contentSize.width
         items.tableColumns.first?.width = middleScroll.contentSize.width
@@ -249,9 +417,6 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
             folders.selectRowIndexes(IndexSet(integer:locations.firstIndex(of:filter) ?? 0),byExtendingSelection:false)
             entries = try host.store.listings(filter,search:search.stringValue,tasks:tasks)
             listTitle.stringValue = tasks && filter == .all ? "全部待办" : filter.name
-            count.stringValue = tasks
-                ? "\(entries.count) 项待办 · \(entries.filter { $0.task?.checked == true }.count) 项已完成"
-                : "\(entries.count) 条备忘"
             empty.stringValue = !search.stringValue.isEmpty ? "没有找到匹配项" :
                 (filter == .trash ? "最近删除为空" : (tasks ? "点下方 ＋ 新建待办" : "点下方 ＋ 新建备忘"))
             empty.isHidden = !entries.isEmpty
@@ -263,6 +428,8 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
             create.toolTip = help
             create.setAccessibilityLabel(help)
             search.placeholderString = tasks ? "搜索待办" : "搜索"
+            let group = !selectFirst && selectedIDs.count > 1 ? selectedIDs : []
+            items.allowsMultipleSelection = !tasks && filter != .trash
             items.reloadData()
             var row = entries.firstIndex { $0.note.id == editor.note.id && $0.task?.id == selectedTask }
                 ?? entries.firstIndex { $0.note.id == editor.note.id }
@@ -271,12 +438,15 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
                 if let first = entries.first { try present(first) }
                 else { editor.present(blank()); selectedTask = nil; detail = false; needsLayout = true }
             }
-            if let row {
+            if !group.isEmpty {
+                let indexes = IndexSet(entries.indices.filter { group.contains(entries[$0].note.id) })
+                items.selectRowIndexes(indexes,byExtendingSelection:false)
+            } else if let row {
                 selectedTask = entries[row].task?.id
                 items.selectRowIndexes(IndexSet(integer:row),byExtendingSelection:false)
                 if selectFirst { items.scrollRowToVisible(row) }
             } else { items.deselectAll(nil) }
-            refreshHighlight()
+            updateSelection()
         } catch { host.fail(error) }
     }
 
@@ -284,7 +454,7 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         let range = items.rows(in:items.visibleRect)
         guard range.location != NSNotFound else { return }
         for i in range.location..<NSMaxRange(range) {
-            (items.view(atColumn:0,row:i,makeIfNecessary:false) as? NoteRow)?.selected = !single && items.selectedRow == i
+            (items.view(atColumn:0,row:i,makeIfNecessary:false) as? NoteRow)?.selected = (!single || selectedIDs.count > 1) && items.isRowSelected(i)
         }
     }
 
@@ -298,6 +468,7 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
     func new(checklist: Bool = false) {
         if filter == .trash { filter = .all }
         search.stringValue = ""
+        selectedIDs = []
         tasks = checklist
         selectedTask = nil
         creating = true
@@ -327,6 +498,7 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
     func reveal(_ note: Note) {
         filter = note.deleted ? .trash : .all
         search.stringValue = ""
+        selectedIDs = []
         tasks = false
         selectedTask = nil
         creating = false
@@ -359,6 +531,10 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         editor.present(note)
         selectedTask = entry.task?.id
         if let id = selectedTask { editor.body.focusBlock(id) }
+        let query = search.stringValue
+        if !query.isEmpty, let id = try host.store.matchingBlock(noteID:note.id,search:query) {
+            editor.body.highlight(query,in:id)
+        } else { editor.body.clearHighlight() }
     }
 
     func controlTextDidChange(_ obj: Notification) { reload(selectFirst:true) }
@@ -374,7 +550,9 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
             let cell = items.makeView(withIdentifier:id, owner:self) as? NoteRow ?? NoteRow(frame:.zero)
             let entry = entries[row]
             cell.identifier = id
-            cell.fill(entry,selected:!single && row == items.selectedRow,deleted:filter == .trash) { [weak self] in
+            let query = search.stringValue
+            let snippet = query.isEmpty || tasks ? nil : try? host.store.matchingSnippet(noteID:entry.note.id,search:query)
+            cell.fill(entry,query:query,snippet:snippet,cover:cover(for:entry),selected:(!single || selectedIDs.count > 1) && items.isRowSelected(row),deleted:filter == .trash) { [weak self] in
                 guard let self, let task = entry.task else { return }
                 self.host.toggleTask(entry.note.id,block:task.id)
             }
@@ -399,7 +577,12 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        guard !blocked, let view = notification.object as? NSTableView, view.selectedRow >= 0 else { return }
+        guard !blocked, let view = notification.object as? NSTableView else { return }
+        if view === items {
+            updateSelection()
+            if view.numberOfSelectedRows > 1 { return }
+        }
+        guard view.selectedRow >= 0 else { return }
         if view === folders {
             if let folder = locations[view.selectedRow], folder != filter { select(folder) }
         } else if entries.indices.contains(view.selectedRow) {
@@ -419,7 +602,7 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
     }
 
     private func optionsMenu() -> NSMenu {
-        let menu = NSMenu()
+        let menu = selectedIDs.count > 1 ? batchMenu() : NSMenu()
         menu.addItem(Choice("新建备忘录") { [weak self] in self?.new() })
         menu.addItem(Choice("新建待办") { [weak self] in self?.new(checklist:true) })
         menu.addItem(Choice("新建文件夹…") { [weak self] in self?.makeFolder() })
@@ -431,6 +614,9 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         let desktop = NSMenuItem(title:"桌面便签",action:nil,keyEquivalent:"")
         desktop.submenu = host.desktopMenu()
         menu.addItem(desktop)
+        menu.addItem(Choice("打开速记窗口") { [weak self] in self?.host.quickNote() })
+        menu.addItem(Choice("全局速记快捷键…") { [weak self] in self?.host.configureQuickNote() })
+        menu.addItem(Choice("导出全部备忘为 Markdown…") { [weak self] in self?.host.exportNotes() })
         menu.addItem(Choice("账号与同步…") { [weak self] in self?.host.configure() })
         return menu
     }

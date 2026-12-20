@@ -5,7 +5,14 @@ private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 /// The UI and sync coordinator serialize access on the main actor.
 /// No transaction spans a suspension point or a network operation.
+struct HistorySnapshot {
+    let id: Int64
+    let createdAt: Int64
+    let note: Note
+}
+
 final class Store {
+    var imagesChanged: (() -> Void)?
     private let db: OpaquePointer
     let folder: URL
     private let decoder = JSONDecoder()
@@ -37,6 +44,9 @@ final class Store {
         try run("CREATE INDEX IF NOT EXISTS pending ON notes (dirty, modified)")
         try run("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         try run("CREATE TABLE IF NOT EXISTS local_folders (name TEXT PRIMARY KEY)")
+        try run("CREATE TABLE IF NOT EXISTS image_text (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
+        try run("CREATE TABLE IF NOT EXISTS history (seq INTEGER PRIMARY KEY AUTOINCREMENT, note_id TEXT NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL)")
+        try run("CREATE INDEX IF NOT EXISTS versions ON history (note_id, seq DESC)")
         try run("CREATE TABLE IF NOT EXISTS images (id TEXT PRIMARY KEY, mime TEXT NOT NULL, pending INTEGER NOT NULL)")
     }
 
@@ -134,14 +144,34 @@ final class Store {
             var changed = Set<String>()
             for row in try run("SELECT state FROM notes WHERE deleted=0 AND folder=?", [original]) {
                 var record = try decoder.decode(Record.self,from:Data(row[0].utf8))
+                let old = record.note
                 record.note.folder = name
                 record.note.updatedAt = nowMillis()
                 record.rejected = nil
-                try write(record)
+                try write(record, previous: old)
                 changed.insert(record.note.id)
             }
             try run("DELETE FROM local_folders WHERE name=?", [original])
             return (name,changed)
+        }
+    }
+
+    @discardableResult
+    func moveNotes(_ ids: Set<String>, to name: String) throws -> Set<String> {
+        try transaction {
+            guard try name.isEmpty || folders().contains(name) else { throw FolderError.missing }
+            var changed = Set<String>()
+            let date = nowMillis()
+            for id in ids {
+                guard var row = try record(id), !row.note.deleted, row.note.folder != name else { continue }
+                let previous = row.note
+                row.note.folder = name
+                row.note.updatedAt = date
+                row.rejected = nil
+                try write(row, previous: previous)
+                changed.insert(id)
+            }
+            return changed
         }
     }
 
@@ -186,7 +216,16 @@ final class Store {
         }
         if folder == .pinned { sql += " AND n.pinned=1" }
         if case let .named(name) = folder { sql += " AND n.folder=?"; values.append(name) }
-        if !search.isEmpty && !tasks { sql += " AND instr(lower(n.body),lower(?))>0"; values.append(search) }
+        if !search.isEmpty && !tasks {
+            sql += """
+                 AND (instr(lower(n.body),lower(?))>0 OR EXISTS (
+                    SELECT 1 FROM json_each(n.state,'$.note.blocks') b
+                    JOIN image_text o ON o.id=json_extract(b.value,'$.attachmentId')
+                    WHERE json_extract(b.value,'$.type')='image' AND instr(lower(o.body),lower(?))>0
+                 ))
+                """
+            values += [search, search]
+        }
         sql += " ORDER BY "
         if tasks { sql += "json_extract(block.value,'$.checked')," }
         sql += "n.pinned DESC,n.modified DESC,n.id"
@@ -212,7 +251,141 @@ final class Store {
         return try decoder.decode(Record.self, from: Data(json.utf8))
     }
 
-    private func write(_ record: Record) throws {
+    /// Text recognition is local to this database. Only the currently visible
+    /// note blocks participate in search, never outbox copies or old versions.
+    func nextUnindexedImage() throws -> String? {
+        try run("""
+            SELECT i.id FROM images i LEFT JOIN image_text t ON i.id=t.id
+            WHERE t.id IS NULL ORDER BY i.rowid DESC LIMIT 1
+            """).first?.first
+    }
+
+    func indexImage(_ id: String, text: String) throws {
+        try run("INSERT OR REPLACE INTO image_text SELECT id, ? FROM images WHERE id=?",
+                [String(text.prefix(32_000)), id])
+    }
+
+    private func firstMatch(noteID: String, search: String) throws
+        -> (block: String, text: String, range: Range<String.Index>, ocr: Bool)? {
+        guard !search.isEmpty, let note = try record(noteID)?.note else { return nil }
+        for block in note.blocks {
+            let body = block.summary
+            if let range = body.range(of: search, options: .caseInsensitive) {
+                return (block.id, body, range, false)
+            }
+            if block.type == .image, let id = block.attachmentId,
+               let text = try run("SELECT body FROM image_text WHERE id=?", [id]).first?.first,
+               let range = text.range(of: search, options: .caseInsensitive) {
+                return (block.id, text, range, true)
+            }
+        }
+        return nil
+    }
+
+    func matchingBlock(noteID: String, search: String) throws -> String? {
+        try firstMatch(noteID: noteID, search: search)?.block
+    }
+
+    func matchingSnippet(noteID: String, search: String) throws -> String? {
+        guard let hit = try firstMatch(noteID: noteID, search: search) else { return nil }
+        let text = hit.text
+        let start = text.index(hit.range.lowerBound, offsetBy: hit.ocr ? -4 : -8,
+                               limitedBy: text.startIndex) ?? text.startIndex
+        let end = text.index(hit.range.upperBound, offsetBy: 80, limitedBy: text.endIndex) ?? text.endIndex
+        var snippet = hit.ocr ? "图片文字 · " : ""
+        if start != text.startIndex { snippet += "…" }
+        snippet += text[start..<end].components(separatedBy: .newlines).joined(separator: " ")
+        if end != text.endIndex { snippet += "…" }
+        return snippet
+    }
+
+    func history(_ noteID: String) throws -> [HistorySnapshot] {
+        try run("SELECT seq,created,state FROM history WHERE note_id=? ORDER BY seq DESC LIMIT 20", [noteID])
+            .map { row in
+                HistorySnapshot(id: Int64(row[0]) ?? 0, createdAt: Int64(row[1]) ?? 0,
+                                note: try decoder.decode(Note.self, from: Data(row[2].utf8)))
+            }
+    }
+
+    private func snapshot(_ note: Note, force: Bool, at time: Int64) throws {
+        if !force,
+           let prior = try run("SELECT created FROM history WHERE note_id=? ORDER BY seq DESC LIMIT 1",
+                               [note.id]).first?.first.flatMap(Int64.init),
+           time >= prior, time - prior < 60_000 { return }
+        let data = try encoder.encode(note)
+        try run("INSERT INTO history (note_id,created,state) VALUES (?,?,?)",
+                [note.id, String(time), String(decoding: data, as: UTF8.self)])
+        try run("""
+            DELETE FROM history WHERE note_id=? AND seq NOT IN
+            (SELECT seq FROM history WHERE note_id=? ORDER BY seq DESC LIMIT 20)
+            """, [note.id, note.id])
+    }
+
+    /// Restore content onto the latest revision, retaining its shadow and any
+    /// operation already in flight. Restoration itself remains reversible.
+    @discardableResult
+    func restoreHistory(noteID: String, snapshotID: Int64) throws -> Note {
+        try transaction {
+            guard var row = try record(noteID),
+                  let json = try run("SELECT state FROM history WHERE note_id=? AND seq=?",
+                                     [noteID, String(snapshotID)]).first?.first else { throw Failure.invalidResponse }
+            var note = try decoder.decode(Note.self, from: Data(json.utf8))
+            guard note.id == noteID else { throw Failure.invalidResponse }
+            let time = nowMillis()
+            try snapshot(row.note, force: true, at: time)
+            note.rev = row.note.rev
+            note.deleted = false
+            note.updatedAt = time
+            row.note = note
+            row.rejected = nil
+            try write(row)
+            return note
+        }
+    }
+
+    private var edited = Set<String>()
+
+    func leaveNote(_ id: String) { edited.remove(id) }
+
+    private func destructiveChange(from old: Note, to next: Note) -> Bool {
+        guard old.blocks != next.blocks else { return false }
+        let byID = Dictionary(next.blocks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for block in old.blocks {
+            let after = byID[block.id]
+            if block.attachmentId != after?.attachmentId { return true }
+            if block.runs == after?.runs { continue }
+            let text = block.text
+            if text.isEmpty { continue }
+            let replacement = after?.text ?? ""
+            if replacement.isEmpty { return true }
+            let a = text.utf16, b = replacement.utf16
+            if replacement.hasPrefix(text) { continue }
+            var removed = a.count
+            for (x, y) in zip(a, b) {
+                if x != y { break }
+                removed -= 1
+            }
+            for (x, y) in zip(a.reversed(), b.reversed()) {
+                if x != y || removed == 0 { break }
+                removed -= 1
+            }
+            if removed >= 40 || (removed >= 3 && removed * 3 >= a.count) ||
+                (removed == a.count && !replacement.contains(text)) { return true }
+        }
+        return false
+    }
+
+    private func write(_ record: Record, previous: Note? = nil) throws {
+        if let previous {
+            let next = record.note
+            let structural = previous.deleted != next.deleted || previous.folder != next.folder ||
+                previous.pinned != next.pinned
+            if structural || previous.blocks != next.blocks {
+                let force = structural || !edited.contains(previous.id) || destructiveChange(from: previous, to: next)
+                try snapshot(previous, force: force, at: nowMillis())
+                edited.insert(previous.id)
+            }
+        }
         let n = record.note
         let data = try encoder.encode(record)
         try run("INSERT OR REPLACE INTO notes VALUES (?,?,?,?,?,?,?,?,?,?)", [
@@ -226,7 +399,9 @@ final class Store {
     func save(_ note: Note) throws {
         let old = try record(note.id)
         if !note.hasContent && old == nil { return }
-        try write(Record(note: note, base: old?.base, frozen: old?.frozen))
+        try transaction {
+            try write(Record(note: note, base: old?.base, frozen: old?.frozen), previous: old?.note)
+        }
     }
 
     // 400/413 are definitive rejections. Keep the content visible and editable,
@@ -264,7 +439,7 @@ final class Store {
             for remote in page.notes {
                 let local = try record(remote.id)
                 if local?.dirty == true || (local?.note.rev ?? -1) >= remote.rev { continue }
-                try write(Record(note: remote, base: remote))
+                try write(Record(note: remote, base: remote), previous: local?.note)
                 changed.insert(remote.id)
             }
             try setMetadata(String(page.cursor), for: "cursor")
@@ -298,10 +473,10 @@ final class Store {
             if copy {
                 let recovery = latest.conflictCopy(deletedAtRemote: server.deleted)
                 try write(Record(note: recovery))
-                try write(Record(note: server, base: server))
+                try write(Record(note: server, base: server), previous: latest)
                 return [server.id, recovery.id]
             }
-            try write(Record(note: next, base: server))
+            try write(Record(note: next, base: server), previous: latest)
             return [server.id]
         }
     }
@@ -314,7 +489,50 @@ final class Store {
     func putImage(_ data: Data, id: String, mime: String, local: Bool) throws {
         guard data.count <= 10 * 1024 * 1024 else { throw Failure.tooLarge }
         try data.write(to: imageURL(id), options: .atomic)
-        try run("INSERT OR REPLACE INTO images VALUES (?,?,?)", [id,mime,local ? "1":"0"])
+        try transaction {
+            try run("INSERT OR REPLACE INTO images VALUES (?,?,?)", [id,mime,local ? "1":"0"])
+            try run("DELETE FROM image_text WHERE id=?", [id])
+        }
+        imagesChanged?()
+    }
+
+    /// Prepare each file privately, retaining only its metadata in memory.
+    /// Publish the outbox in one transaction after every item has validated.
+    func importImages(count: Int, prepare: (Int) throws -> (bytes: Data, mime: String)) throws -> [String] {
+        guard count > 0 else { return [] }
+        let files = FileManager.default
+        let staging = folder.appendingPathComponent(".import-" + newID(), isDirectory: true)
+        try files.createDirectory(at: staging, withIntermediateDirectories: false,
+                                  attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: staging) }
+        var entries: [(id: String, mime: String)] = []
+        for index in 0..<count {
+            try autoreleasepool {
+                let (data, mime) = try prepare(index)
+                guard !data.isEmpty, data.count <= 10 * 1024 * 1024,
+                      ["image/png", "image/jpeg", "image/webp"].contains(mime)
+                else { throw Failure.invalidResponse }
+                let id = newID()
+                try data.write(to: staging.appendingPathComponent(id), options: .withoutOverwriting)
+                entries.append((id, mime))
+            }
+        }
+        var published: [URL] = []
+        do {
+            try transaction {
+                for item in entries {
+                    let url = try imageURL(item.id)
+                    try files.moveItem(at: staging.appendingPathComponent(item.id), to: url)
+                    published.append(url)
+                    try run("INSERT INTO images (id, mime, pending) VALUES (?, ?, 1)", [item.id, item.mime])
+                }
+            }
+        } catch {
+            for file in published { try? files.removeItem(at: file) }
+            throw error
+        }
+        imagesChanged?()
+        return entries.map { $0.id }
     }
 
     func pendingImages() throws -> [(String, String)] {

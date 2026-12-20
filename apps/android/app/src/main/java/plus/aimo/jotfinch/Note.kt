@@ -102,3 +102,21 @@ fun rebase(sent: Note, local: Note, remote: Note): Note? {
         pinned = pick(sent.pinned, local.pinned, remote.pinned) ?: return null,
         blocks = merged)
 }
+
+/** A destructive edit starts a new local checkpoint even inside a burst of typing. */
+fun Note.needsBackup(next: Note): Boolean {
+    if (!deleted && next.deleted) return true
+    val newer = next.blocks.associateBy { it.id }
+    for (line in blocks) {
+        val after = newer[line.id]
+        if (line.attachmentId != null && line.attachmentId != after?.attachmentId) return true
+        val a = line.plain
+        val b = after?.plain.orEmpty()
+        if (a.isEmpty() || a == b) continue
+        if (after == null || b.isEmpty()) return true
+        val prefix = a.commonPrefixWith(b).length
+        val suffix = a.commonSuffixWith(b).length
+        if (a.length - prefix - suffix >= 2) return true
+    }
+    return false
+}

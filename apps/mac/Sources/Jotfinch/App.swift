@@ -4,6 +4,10 @@ import ServiceManagement
 @MainActor
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let root: URL
+    private let imageIndex = ImageTextIndex()
+    private let quickKey = QuickHotKey()
+    private var quickPanel: QuickPanel?
+    private var quickMenuItem: NSMenuItem?
     private(set) var store: Store
     private(set) var sync: Sync
     private(set) var profile: Profile?
@@ -52,6 +56,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
+        quickKey.action = { [weak self] in self?.quickNote() }
+        if !isolated {
+            do { try quickKey.restore(); updateQuickMenu() }
+            catch { fail(error) }
+        }
         main = NSWindow(contentRect:NSRect(x:0,y:0,width:1070,height:690),
                         styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         main.title = "Jotfinch"
@@ -104,11 +113,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         sync.changed = { [weak self] ids in self?.received(ids) }
         sync.photoChanged = { [weak self] id in
             guard let self else { return }
+            self.library.refreshCovers()
             for sheet in self.sheets where sheet.note.imageIDs.contains(id) {
                 sheet.body.load(sheet.note.blocks,reset:false)
             }
         }
         sync.start(profile:profile,loginToken:token)
+        if !benchmarking {
+            imageIndex.start(store:store) { [weak self] in self?.library.refreshSearchIfNeeded() }
+        }
     }
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
@@ -122,14 +135,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) { sync.wake() }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { panels.isEmpty && !desktopWidget.isVisible }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { panels.isEmpty && !desktopWidget.isVisible && !quickKey.isActive }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if !isolated { for (key,panel) in panels { panel.saveFrame(usingName:framePrefix + key) } }
         if !failedSave.isEmpty {
             for n in failedSave.values { do { try store.save(n) } catch { fail(error); return .terminateCancel } }
         }
+        imageIndex.stop()
         desktopWidget.detach()
+        quickKey.stop()
         return .terminateNow
     }
 
@@ -199,6 +214,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func desktop(_ note: Note) {
         let id = note.id
         if let panel = panels.removeValue(forKey:id) {
+            (panel.contentView as? NoteSheet)?.body.closePreview()
             if !isolated { panel.saveFrame(usingName:framePrefix + id) }
             panel.close()
         } else if note.hasContent && !note.deleted {
@@ -262,7 +278,22 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         if let win = notification.object as? NSWindow {
+            if let sheet = win.contentView as? NoteSheet {
+                sheet.body.closePreview()
+                if sheet.scope == scope { store.leaveNote(sheet.note.id) }
+            }
+            if win === quickPanel { quickPanel = nil }
             detached = detached.filter { $0.value !== win }
+        }
+    }
+
+    func moveNotes(_ ids: Set<String>, to name: String) throws {
+        for sheet in sheets where ids.contains(sheet.note.id) && sheet.body.hasMarkedText() { sheet.body.unmarkText() }
+        guard ids.isDisjoint(with:failedSave.keys) else { throw LoginError.unsaved }
+        let changed = try store.moveNotes(ids,to:name)
+        if !changed.isEmpty {
+            received(changed)
+            sync.saved(immediate:true)
         }
     }
 
@@ -347,6 +378,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let note = try? store.record(id)?.note else { return nil }
         let menu = NSMenu()
         let current = scope
+        menu.addItem(Choice("历史版本…") { [weak self] in
+            guard let self, self.scope == current, let n = try? self.store.record(id)?.note else { return }
+            self.openHistory(n)
+        })
+        menu.addItem(Choice("导出为 Markdown…") { [weak self] in
+            guard let self, self.scope == current, let n = try? self.store.record(id)?.note else { return }
+            self.exportNotes([n])
+        })
+        menu.addItem(.separator())
         menu.addItem(Choice("在新窗口打开") { [weak self] in
             guard let self, self.scope == current, let n = try? self.store.record(id)?.note else { return }
             self.float(n)
@@ -454,6 +494,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let next, let token { try Credentials.update(next.credential,key:token) }
         try Profile.select(next,in:root)
         refresh?.invalidate()
+        for sheet in sheets { sheet.body.closePreview() }
+        imageIndex.stop()
         let previous = sync.retire()
         desktopWidget.detach()
         scope = UUID()
@@ -557,6 +599,40 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return nil
     }
 
+    private func updateQuickMenu() {
+        quickMenuItem?.title = quickKey.isActive ? "速记窗口   " + quickKey.selection.name : "速记窗口"
+    }
+
+    @objc func configureQuickNote() {
+        quickKey.configure(persist:!isolated)
+        updateQuickMenu()
+    }
+
+    @objc func quickNote() {
+        guard NSApp.modalWindow == nil, library != nil else { return }
+        NSApp.activate()
+        if let panel = quickPanel { panel.makeKeyAndOrderFront(nil); return }
+        let note = Note()
+        let panel = QuickPanel(contentRect:NSRect(x:0,y:0,width:500,height:326),
+                               styleMask:[.closable,.titled,.resizable,.utilityWindow],backing:.buffered,defer:false)
+        panel.title = "速记 · 自动保存"
+        panel.minSize = NSSize(width:340,height:230)
+        panel.isReleasedWhenClosed = false
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.moveToActiveSpace,.fullScreenAuxiliary]
+        let editor = NoteSheet(host:self,compact:false)
+        panel.contentView = editor
+        panel.delegate = self
+        quickPanel = panel
+        detached[note.id] = panel
+        editor.present(note)
+        editor.setStatus(status)
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(editor.body)
+    }
+
     @objc func toggleWidget() { desktopWidget.toggle() }
     func widgetVisibilityChanged() {
         widgetMenuItem?.title = widgetActionTitle
@@ -566,6 +642,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func newNote() { main.makeKeyAndOrderFront(nil); library.new() }
     @objc func newFolder() { main.makeKeyAndOrderFront(nil); library.makeFolder() }
     @objc func back() { library.back() }
+    @objc func history() {
+        if let sheet = active { openHistory(sheet.note) }
+        else if library.items.selectedRow >= 0 { openHistory(library.editor.note) }
+    }
+    @objc func exportAll() { exportNotes() }
     @objc func search() { main.makeKeyAndOrderFront(nil); library.focusSearch() }
     @objc func toggleDesktop() { active?.toggleDesktop() }
     @objc func boldSelection() { active?.body.mark() }
@@ -590,14 +671,19 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let app = group("Jotfinch")
         app.addItem(withTitle:"关于 Jotfinch",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
+        own(app,"全局速记快捷键…",#selector(configureQuickNote),"")
         own(app,"账号与同步…",#selector(configure),",")
         app.addItem(.separator())
         app.addItem(withTitle:"隐藏 Jotfinch",action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
         app.addItem(withTitle:"退出 Jotfinch",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         let file = group("文件")
+        own(file,"速记窗口",#selector(quickNote),"")
+        quickMenuItem = file.items.last
         own(file,"新建备忘录",#selector(newNote),"n")
         own(file,"新建待办",#selector(newChecklist),"n",modifiers:[.command,.option])
         own(file,"新建文件夹…",#selector(newFolder),"n",modifiers:[.command,.shift])
+        own(file,"历史版本…",#selector(history),"h",modifiers:[.command,.shift])
+        own(file,"导出全部备忘为 Markdown…",#selector(exportAll),"e",modifiers:[.command,.shift])
         own(file,"返回列表",#selector(back),"[")
         own(file,"添加桌面小组件",#selector(toggleWidget),"w",modifiers:[.command,.option])
         widgetMenuItem = file.items.last

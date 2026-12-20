@@ -1,12 +1,16 @@
 import AppKit
 import UniformTypeIdentifiers
 
+private final class EditorPlaceholder: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 final class NoteSheet: Paper {
     let body: BodyView
     private let scroll = NSScrollView()
     private let stamp = label("", 12, Ink.muted)
     private let status = label("已存本机", 11, Ink.muted)
-    private let placeholder = label("写下第一行…", 25, Ink.muted, weight: .medium)
+    private let placeholder = EditorPlaceholder(labelWithString:"写下第一行…")
     private let actions = NSStackView()
     private let compact: Bool
     private unowned let host: App
@@ -21,6 +25,17 @@ final class NoteSheet: Paper {
     }
     private lazy var pin = Tool("pin","置顶") { [weak self] _ in self?.update { $0.pinned.toggle() } }
     private lazy var desk = Tool("rectangle.on.rectangle","贴到桌面") { [weak self] _ in self?.toggleDesktop() }
+    private lazy var versions = Tool("clock.arrow.circlepath","历史版本与导出") { [weak self] sender in
+        guard let self else { return }
+        let menu = NSMenu()
+        menu.addItem(Choice("历史版本…") { [weak self] in
+            if let self, self.scope == self.host.scope { self.host.openHistory(self.note) }
+        })
+        menu.addItem(Choice("导出为 Markdown…") { [weak self] in
+            if let self, self.scope == self.host.scope { self.host.exportNotes([self.note]) }
+        })
+        sender.show(menu)
+    }
     private lazy var trash = Tool("trash","移至最近删除") { [weak self] _ in self?.update { $0.deleted.toggle() } }
 
     init(host: App, compact: Bool) {
@@ -58,6 +73,7 @@ final class NoteSheet: Paper {
                 self.host.reveal(self.note)
             })
         }
+        actions.addArrangedSubview(versions)
         if compact { actions.addArrangedSubview(desk) }
         else {
             addSubview(back)
@@ -74,6 +90,17 @@ final class NoteSheet: Paper {
             if let pending = self.pendingRemote, !self.body.hasMarkedText() {
                 self.pendingRemote = nil
                 self.present(pending)
+            }
+        }
+        body.importImages = { [weak self] board in
+            guard let self, self.scope == self.host.scope, !self.note.deleted else { return [] }
+            return try ImageImport.importImages(from:board,into:self.host.store)
+        }
+        body.importFailed = { [weak self] error in
+            // Let the dragging session finish before presenting a modal alert.
+            DispatchQueue.main.async {
+                guard let self, self.scope == self.host.scope else { return }
+                self.host.fail(error)
             }
         }
         body.loadImage = { [weak self] id in
@@ -106,9 +133,13 @@ final class NoteSheet: Paper {
         // NSTextView starts at a nonzero intrinsic width while its clip view
         // is still zero-sized. Fit it explicitly on every column transition.
         let clip = scroll.contentView
+        if body.minSize.height != clip.bounds.height {
+            body.minSize = NSSize(width:0,height:clip.bounds.height)
+        }
         if clip.bounds.width > 0, body.frame.width != clip.bounds.width {
             body.setFrameSize(NSSize(width:clip.bounds.width,height:body.frame.height))
         }
+        body.fitImages()
         if clip.bounds.minX != 0 { clip.scroll(to:NSPoint(x:0,y:clip.bounds.minY)) }
         status.frame = NSRect(x:inset,y:(footer-16)/2,width:max(0,bounds.width-inset-(compact ? inset : 144)),height:16)
         placeholder.frame = NSRect(x: body.textContainerInset.width+5, y:scroll.frame.maxY - (compact ? 34:50), width:bounds.width-80,height:compact ? 24 : 32)
@@ -130,6 +161,7 @@ final class NoteSheet: Paper {
 
     func present(_ n: Note) {
         let changed = n.id != note.id
+        if changed && scope == host.scope { host.store.leaveNote(note.id) }
         if body.hasMarkedText() {
             if !changed { pendingRemote = n; return }
             // Finish composing into the original document before switching notes.
@@ -159,9 +191,10 @@ final class NoteSheet: Paper {
             attach.isEnabled = !note.deleted && note.hasContent
         }
         for case let tool as Tool in actions.arrangedSubviews {
-            tool.isEnabled = !note.deleted || tool === trash
+            tool.isEnabled = !note.deleted || tool === trash || tool === versions
         }
         if !note.hasContent && note.rev == 0 { pin.isEnabled = false; trash.isEnabled = false; desk.isEnabled = false }
+        versions.isEnabled = note.hasContent || note.rev > 0
         let task = body.blocks.first?.type == .check
         placeholder.stringValue = task ? "输入待办…" : "写下第一行…"
         placeholder.font = .systemFont(ofSize:task ? (compact ? 14 : 16) : (compact ? 18 : 25),weight:.medium)
@@ -205,22 +238,17 @@ final class NoteSheet: Paper {
     }
 
     func pickImage() {
-        guard !note.deleted else { return }
+        guard scope == host.scope, !note.deleted, body.isEditable else { return }
+        if body.hasMarkedText() { body.unmarkText() }
+        let target = note.id
         let dialog = NSOpenPanel()
-        dialog.allowedContentTypes = [.jpeg,.png,.webP]
-        dialog.allowsMultipleSelection = false
-        guard dialog.runModal() == .OK, scope == host.scope, let url = dialog.url else { return }
+        dialog.allowedContentTypes = ImageImport.fileTypes
+        dialog.allowsMultipleSelection = true
+        guard dialog.runModal() == .OK, scope == host.scope, target == note.id,
+              !note.deleted, body.isEditable, !body.hasMarkedText() else { return }
         do {
-            let size = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
-            guard size > 0 && size <= 10*1024*1024 else { throw Failure.tooLarge }
-            let id = newID()
-            let data = try Data(contentsOf:url)
-            guard let image = CGImageSourceCreateWithData(data as CFData,nil),
-                  let raw = CGImageSourceGetType(image), let type = UTType(raw as String),
-                  let mime = type.preferredMIMEType, ["image/jpeg","image/png","image/webp"].contains(mime)
-            else { throw Failure.tooLarge }
-            try host.store.putImage(data,id:id,mime:mime,local:true)
-            body.addImage(id)
+            let ids = try ImageImport.importFiles(dialog.urls,into:host.store)
+            if body.addImages(ids,replacing:body.selectedRange()) { window?.makeFirstResponder(body) }
         } catch { host.fail(error) }
     }
 }

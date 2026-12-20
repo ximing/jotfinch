@@ -40,9 +40,83 @@ data class Preview(val id: String, val title: String, val preview: String, val f
     val updatedAt: Long, val pinned: Boolean, val pending: Boolean, val blocked: Boolean,
     val hasChecks: Boolean, val blockId: String?, val checked: Boolean)
 
+@Entity(tableName = "note_history", indices = [Index("noteId")])
+data class SnapshotEntry(
+    @PrimaryKey(autoGenerate = true) val key: Long = 0,
+    val noteId: String, val savedAt: Long, val title: String, val body: String
+)
+data class VersionLabel(val key: Long, val savedAt: Long, val title: String)
+
 @Dao
 abstract class NotesDao {
     @Query("SELECT * FROM notes WHERE id = :id") abstract fun get(id: String): Record?
+    @Query("SELECT id FROM notes WHERE deleted=0 ORDER BY updatedAt DESC, id")
+    abstract fun exportIds(): List<String>
+    @Query("SELECT * FROM note_history WHERE noteId=:noteId AND `key`=:key")
+    abstract fun version(noteId: String, key: Long): SnapshotEntry?
+    @Query("SELECT `key`, savedAt, title FROM note_history WHERE noteId=:noteId ORDER BY `key` DESC LIMIT 20")
+    abstract fun versions(noteId: String): List<VersionLabel>
+    @Query("SELECT savedAt FROM note_history WHERE noteId=:id ORDER BY `key` DESC LIMIT 1")
+    protected abstract fun lastVersion(id: String): Long?
+    @Insert protected abstract fun snapshot(entry: SnapshotEntry)
+    @Query("""DELETE FROM note_history WHERE noteId=:id AND `key` NOT IN
+        (SELECT `key` FROM note_history WHERE noteId=:id ORDER BY `key` DESC LIMIT 20)""")
+    protected abstract fun trimHistory(id: String)
+
+    private fun remember(record: Record, force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force) {
+            // A new draft's first keystroke is not a useful checkpoint.
+            if (record.base == null && record.words.length < 4) return
+            if (lastVersion(record.id)?.let { now - it in 0 until 60_000L } == true) return
+        }
+        snapshot(SnapshotEntry(noteId = record.id, savedAt = now, title = record.title, body = record.body))
+        trimHistory(record.id)
+    }
+
+    @Transaction
+    open fun restore(id: String, key: Long): Note? {
+        val old = get(id)?.takeUnless { it.deleted } ?: return null
+        val saved = version(id, key) ?: return null
+        val current = Note.read(old.body)
+        val restored = Note.read(saved.body)
+        require(restored.id == id)
+        // Restore the content against the current server version. The account, folder and pin stay put.
+        val update = current.copy(blocks = restored.blocks, updatedAt = System.currentTimeMillis())
+        if (current.blocks != update.blocks) {
+            remember(old, true)
+            put(Record.make(update, old.base, true, old.flight), update)
+            queueImages(update)
+        }
+        return update
+    }
+
+    @Transaction
+    open fun moveBatch(ids: List<String>, folder: String): Int {
+        require(folder.isEmpty() || folder in folders())
+        var moved = 0
+        for (id in ids.distinct()) {
+            val stored = get(id)?.takeUnless { it.deleted || it.folder == folder } ?: continue
+            val note = Note.read(stored.body)
+            save(note, note.copy(folder = folder, updatedAt = System.currentTimeMillis()))
+            moved++
+        }
+        return moved
+    }
+
+    @Transaction
+    open fun acceptShare(targetId: String?, folder: String, blocks: List<Block>, uploads: List<Media>): Note {
+        require(blocks.isNotEmpty() && (folder.isEmpty() || folder in folders()))
+        val base = if (targetId == null) Note(folder = folder, blocks = emptyList()) else {
+            val existing = get(targetId)?.takeUnless { it.deleted || it.folder != folder }
+            Note.read(requireNotNull(existing).body)
+        }
+        require(base.blocks.size + blocks.size <= 20_000)
+        val next = base.copy(blocks = base.blocks + blocks, updatedAt = System.currentTimeMillis())
+        uploads.forEach { queue(it) }
+        return save(base, next, true)
+    }
+
     @Insert(onConflict = OnConflictStrategy.REPLACE) protected abstract fun putRecord(record: Record)
     @Insert protected abstract fun putTasks(tasks: List<TaskIndex>)
     @Query("DELETE FROM tasks WHERE noteId=:id") protected abstract fun removeTasks(id: String)
@@ -84,7 +158,11 @@ abstract class NotesDao {
         return null
     }
 
-    @Query("""SELECT id, title, preview, folder, updatedAt, pinned, pending, blocked,
+    @Query("""SELECT id, title,
+        CASE WHEN length(:query)>0 AND instr(lower(words),lower(:query))>0
+            THEN replace(substr(words,max(1,instr(lower(words),lower(:query))-12),140),char(10),'  ')
+            WHEN length(:query)>0 THEN folder ELSE preview END AS preview,
+        folder, updatedAt, pinned, pending, blocked,
         EXISTS(SELECT 1 FROM tasks WHERE noteId=notes.id) AS hasChecks, NULL AS blockId, 0 AS checked
         FROM notes WHERE deleted=:trash AND (:groupName IS NULL OR folder=:groupName)
         AND (:pinnedOnly=0 OR pinned=1)
@@ -147,7 +225,7 @@ abstract class NotesDao {
 
     // An editor may still have an old view when the pull transaction commits.
     @Transaction
-    open fun save(previous: Note, edited: Note): Note {
+    open fun save(previous: Note, edited: Note, checkpoint: Boolean = false): Note {
         val old = get(edited.id)
         val stored = old?.let { Note.read(it.body) }
         val next = when {
@@ -156,6 +234,9 @@ abstract class NotesDao {
             else -> rebase(previous, edited, stored) ?: edited.conflict()
         }
         if (next.id == edited.id) {
+            if (old != null && stored != null && (stored.blocks != next.blocks || !stored.deleted && next.deleted)) {
+                remember(old, checkpoint || stored.needsBackup(next))
+            }
             // Moving the final member out of a synced folder must leave a usable empty folder here.
             if (stored != null && !stored.deleted && stored.folder.isNotEmpty() &&
                 (next.folder != stored.folder || next.deleted)) keep(LocalFolder(stored.folder))
@@ -180,6 +261,7 @@ abstract class NotesDao {
         val sent = Note.parse(JSONObject(payload).getJSONObject("note"))
         val next = if (conflict) null else rebase(sent, current, remote)
         queueImages(remote)
+        if (next != null && next.blocks != current.blocks) remember(row, false)
         if (next == null) {
             val fork = current.conflict()
             put(Record.clean(remote), remote)
@@ -197,6 +279,10 @@ abstract class NotesDao {
         for (note in notes) {
             val old = get(note.id)
             if (old != null && (old.pending || Note.read(old.body).rev >= note.rev)) continue
+            if (old != null) {
+                val before = Note.read(old.body)
+                if (before.blocks != note.blocks || !before.deleted && note.deleted) remember(old, before.needsBackup(note))
+            }
             put(Record.clean(note), note)
             queueImages(note)
             changed = true
@@ -210,10 +296,17 @@ abstract class NotesDao {
     }
 }
 
-@Database(entities = [Record::class, Media::class, Watermark::class, LocalFolder::class, TaskIndex::class], version = 3, exportSchema = false)
+@Database(entities = [Record::class, Media::class, Watermark::class, LocalFolder::class, TaskIndex::class, SnapshotEntry::class], version = 4, exportSchema = false)
 abstract class FinchDatabase : RoomDatabase() {
     abstract fun notes(): NotesDao
     companion object {
+        val addHistory = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE note_history (`key` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    noteId TEXT NOT NULL, savedAt INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL)""")
+                db.execSQL("CREATE INDEX index_note_history_noteId ON note_history (noteId)")
+            }
+        }
         val addLibrary = object : androidx.room.migration.Migration(2, 3) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE local_folders (name TEXT NOT NULL PRIMARY KEY)")

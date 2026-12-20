@@ -1,6 +1,7 @@
 import type { Note, Row } from './model'
 import { accept, contents, freeze, lines, ready } from './model'
-import type { Store } from './db'
+import type { Store, StoredImage } from './db'
+import { Versions, type Snapshot } from './history'
 
 class Problem extends Error {
   constructor(readonly status: number) {
@@ -109,10 +110,46 @@ export class Workspace {
     this.composing = value
     if (!value) this.schedule(400)
   }
-  edit(note: Note, now = false) {
+  private readonly versions = new Versions()
+  leaveNote(id: string) {
+    this.versions.leave(id)
+  }
+
+  async restore(snapshot: Snapshot) {
+    const current = this.notes.get(snapshot.note.id)
+    if (!current || this.stopped) return
+    const note = { ...snapshot.note, rev: current.note.rev, deleted: false, updatedAt: Date.now() }
+    await this.persist([{ ...current, note, dirty: true, rejected: undefined }], undefined, true)
+    this.schedule(0)
+    return note
+  }
+
+  async move(ids: Iterable<string>, folder: string) {
+    if (this.stopped) return 0
+    const rows: Row[] = []
+    const updatedAt = Date.now()
+    for (const id of new Set(ids)) {
+      const row = this.notes.get(id)
+      if (!row || row.note.deleted || row.note.folder === folder) continue
+      rows.push({ ...row, note: { ...row.note, folder, updatedAt }, dirty: true, rejected: undefined })
+    }
+    if (rows.length) {
+      await this.persist(rows)
+      this.schedule(0)
+    }
+    return rows.length
+  }
+
+  edit(note: Note, now = false, images: StoredImage[] = []) {
+    if (this.stopped) return
     const row = this.notes.get(note.id)
     if (!row && !lines(note).length) return
-    this.persist([{ ...row, note: { ...note, updatedAt: Date.now() }, dirty: true, rejected: undefined }])
+    this.persist(
+      [{ ...row, note: { ...note, updatedAt: Date.now() }, dirty: true, rejected: undefined }],
+      undefined,
+      false,
+      images,
+    )
       .then(() => {
         if (!this.dirtySince) this.dirtySince = Date.now()
         this.schedule(now ? 0 : Math.min(400, Math.max(0, this.dirtySince + 2000 - Date.now())))
@@ -123,12 +160,19 @@ export class Workspace {
     this.failed = true
     this.update()
   }
-  private async persist(rows: Row[], cursor?: number) {
-    for (const row of rows) this.notes.set(row.note.id, row)
+  private async persist(rows: Row[], cursor?: number, restoring = false, images: StoredImage[] = []) {
+    const snapshots: Snapshot[] = []
+    for (const row of rows) {
+      const previous = this.notes.get(row.note.id)?.note
+      const version = this.versions.capture(previous, row.note, restoring)
+      if (version) snapshots.push(version)
+      this.notes.set(row.note.id, row)
+    }
     this.writing++
     this.update(rows.map((row) => row.note.id))
     try {
-      await this.db.save(rows, cursor)
+      await this.db.save(rows, cursor, snapshots, images)
+      if (images.length) this.pendingImages = true
       if (cursor !== undefined) this.cursor = cursor
     } catch (e) {
       this.fail()
@@ -214,10 +258,6 @@ export class Workspace {
       this.again = false
       this.update()
     }
-  }
-  async saveImage(id: string, blob: Blob) {
-    await this.db.image({ id, body: blob, pending: true })
-    this.pendingImages = true
   }
   async image(id: string): Promise<Blob> {
     const cached = await this.db.getImage(id)

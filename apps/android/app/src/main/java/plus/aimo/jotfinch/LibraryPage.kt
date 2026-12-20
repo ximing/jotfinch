@@ -46,6 +46,27 @@ class LibraryPage(
     private val search = EditText(c)
     private val clear = c.icon(Glyph.CLEAR, "清空搜索", c.dim, 17) { search.text.clear() }
     private val add = c.icon(Glyph.ADD, "新建备忘录", Color.WHITE, 25) { compose() }
+    private val cancel = c.chip("取消") { endSelection() }
+    private val move = c.chip("移动", true) { moveSelection() }
+    private val batch = c.row().apply {
+        pad(14, 8)
+        setBackgroundColor(c.paper)
+        item(cancel, 0, 46, 1f)
+        item(Space(c), 10)
+        item(move, 0, 46, 1f)
+        visibility = GONE
+    }
+    var endSelection: () -> Unit = {}
+    var moveSelection: () -> Unit = {}
+    fun selection(count: Int?) {
+        batch.visibility = if (count == null) GONE else VISIBLE
+        move.text = "移动 (" + (count ?: 0) + ")"
+        move.isEnabled = count != null && count > 0
+        add.visibility = if (filter.trash || count != null) GONE else VISIBLE
+        overflow.isEnabled = count == null
+        adapter.notifyDataSetChanged()
+    }
+
     private val overflow = c.icon(Glyph.GRID, "更多选项", c.ink, 23, more)
     val list = ListView(c)
     private var suppress = false
@@ -166,6 +187,7 @@ class LibraryPage(
         content.addView(add, LayoutParams(c.dp(56), c.dp(56), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             bottomMargin = c.dp(if (compact) 10 else 27)
         })
+        content.addView(batch, LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         panel.apply {
             clipToPadding = false
             clipChildren = false
@@ -203,6 +225,7 @@ class LibraryPage(
 
     fun update(value: LibraryFilter) {
         filter = value
+        adapter.filter = value
         title.text = value.title
         if (search.text.toString() != value.query) {
             suppress = true
@@ -210,7 +233,7 @@ class LibraryPage(
             suppress = false
         }
         clear.visibility = if (value.query.isEmpty()) GONE else VISIBLE
-        add.visibility = if (value.trash) GONE else VISIBLE
+        add.visibility = if (value.trash || adapter.selection != null) GONE else VISIBLE
         add.contentDescription = if (value.tasks) "新建待办" else "新建备忘录"
         add.tooltipText = add.contentDescription
         for (tab in listOf(notes, tasks)) {

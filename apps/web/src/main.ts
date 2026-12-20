@@ -3,7 +3,12 @@ import './style.css'
 import { openDB } from './db'
 import { Editor } from './editor'
 import { icon } from './icons'
-import { newNote, lines, uuid, type Note } from './model'
+import { newNote, lines, line, type Note } from './model'
+import { collectImages, download } from './images'
+import { exportNotes } from './markdown'
+import { enableDrop } from './drop'
+import { showHistory } from './versions'
+import { highlight, snippet } from './search'
 import { Workspace } from './sync'
 import { type User, identify, leaveAccount, signIn, oidcEnabled, spaceKey } from './accounts'
 
@@ -24,6 +29,20 @@ const dialog = $<HTMLDialogElement>('dialog'),
   submit = $<HTMLButtonElement>('submit'),
   logout = $<HTMLButtonElement>('logout')
 const file = $<HTMLInputElement>('file')
+const options = $('options')
+const selecting = new Set<string>()
+let multi = false
+function selection(on: boolean) {
+  multi = on
+  selecting.clear()
+}
+function menu(on = false) {
+  options.hidden = !on
+  $('more').setAttribute('aria-expanded', String(on))
+}
+function closeDialogs() {
+  for (const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) d.close()
+}
 const DATE = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric',
   month: 'long',
@@ -74,7 +93,7 @@ function filtered() {
       (n) =>
         n.deleted === (scope === 'trash') &&
         (!folder() || n.folder === folder()) &&
-        (!term || lines(n).join(' ').toLowerCase().includes(term)),
+        (!term || lines(n).some((value) => value.toLowerCase().includes(term))),
     )
     .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
 }
@@ -82,13 +101,26 @@ function nav(where: string, key: string, label: string, kind: string, count: num
   const btn = element('button')
   btn.append(icon(kind), element('span', label), element('small', String(count)))
   btn.classList.toggle('selected', scope === key)
+  if (key !== 'trash') btn.dataset.folder = key === 'all' ? '' : label
   btn.onclick = () => selectScope(key)
   $(where).append(btn)
 }
 function drawList() {
   const notes = all(),
     visible = filtered()
+  const query = search.value.trim()
+  if (multi) {
+    const ids = new Set(visible.map((n) => n.id))
+    for (const id of selecting) if (!ids.has(id)) selecting.delete(id)
+  }
   $('section').textContent = category()
+  $('select').hidden = scope === 'trash' || (!multi && !visible.length)
+  $('select').textContent = multi ? '取消' : '选择'
+  $('batch').hidden = !multi
+  $('selection-count').textContent = '已选 ' + selecting.size + ' 条'
+  $<HTMLButtonElement>('move-selection').disabled = !selecting.size
+  list.classList.toggle('selecting', multi)
+  list.dataset.disabled = String(scope === 'trash')
   $('inbox').replaceChildren()
   $('folders').replaceChildren()
   const alive = notes.filter((n) => !n.deleted)
@@ -118,19 +150,34 @@ function drawList() {
     }
     const [title, ...body] = lines(n)
     const b = element('button', '', 'row')
-    b.classList.toggle('selected', n.id === active?.id)
+    b.draggable = !n.deleted
+    b.dataset.note = n.id
+    b.classList.toggle('selected', multi ? selecting.has(n.id) : n.id === active?.id)
+    if (multi) {
+      b.setAttribute('aria-pressed', String(selecting.has(n.id)))
+      b.append(element('i', '', 'pick'))
+    }
     const summary = element('span', '', 'summary')
-    summary.append(
-      element('time', (n.updatedAt >= today ? TIME : SHORT).format(n.updatedAt)),
-      element('span', body[0] || '无附加文本'),
-    )
-    b.append(element('strong', title || '新备忘录'), summary)
+    const name = element('strong')
+    const detail = element('span')
+    highlight(name, snippet([title || '新备忘录'], query), query)
+    highlight(detail, snippet(body, query) || '无附加文本', query)
+    summary.append(element('time', (n.updatedAt >= today ? TIME : SHORT).format(n.updatedAt)), detail)
+    b.append(name, summary)
     if (n.folder && scope === 'all') {
       const path = element('span', n.folder, 'location')
       path.prepend(icon('folder'))
       b.append(path)
     }
-    b.onclick = () => openNote(ws.notes.get(n.id)?.note)
+    b.onclick = (e) => {
+      if (!n.deleted && (multi || e.metaKey || e.ctrlKey)) {
+        multi = true
+        if (selecting.has(n.id)) selecting.delete(n.id)
+        else selecting.add(n.id)
+        drawList()
+        if (e.detail === 0) list.querySelector<HTMLElement>('[data-note="' + n.id + '"]')?.focus()
+      } else openNote(ws.notes.get(n.id)?.note)
+    }
     fragment.append(b)
   }
   if (!visible.length)
@@ -149,6 +196,8 @@ function showEditor() {
   const readonly = !n || n.deleted
   $('writing-tools').hidden = readonly
   $('note-tools').hidden = readonly
+  $('more').hidden = !n || !ws.notes.has(n.id)
+  $('page').dataset.disabled = String(readonly)
   $('restore').hidden = !n?.deleted
   $('page').hidden = !n
   $('blank').hidden = !!n
@@ -185,14 +234,18 @@ function refresh(changes?: string[]) {
 }
 function openNote(n?: Note, show = true) {
   formats.hidden = true
+  menu()
+  if (active && active.id !== n?.id) ws.leaveNote(active.id)
   active = n
   if (n) localStorage.setItem(pref('note'), n.id)
   $('page').scrollTop = 0
   if (show && n) app.classList.add('editing')
   showEditor()
+  if (n) editor.highlight(search.value.trim(), show)
   drawList()
 }
 function selectScope(key: string) {
+  selection(false)
   app.classList.remove('drawer', 'editing')
   search.value = ''
   scope = key
@@ -201,6 +254,7 @@ function selectScope(key: string) {
   openNote(filtered()[0] ?? (scope === 'trash' ? undefined : newNote(folder())), false)
 }
 function create() {
+  selection(false)
   if (scope === 'trash') selectScope('all')
   search.value = ''
   list.scrollTop = 0
@@ -215,27 +269,95 @@ function changeDeletion(deleted: boolean) {
   app.classList.remove('editing')
   openNote(filtered()[0] ?? (scope === 'trash' ? undefined : newNote(folder())), false)
 }
-async function insert(file: File) {
-  if (!active || active.deleted) return
-  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || !file.size || file.size > 10485760) {
-    toast('请选择 10 MiB 以内的 PNG、JPEG 或 WebP 图片')
-    return
-  }
-  const note = active.id,
-    id = uuid()
+async function insert(files: File[], event?: DragEvent) {
+  if (!active || active.deleted || closed) return
+  const note = active.id
+  const position = event
+    ? (editor.view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ??
+      editor.view.state.doc.content.size)
+    : undefined
   try {
-    await ws.saveImage(id, file)
-    if (active?.id === note) editor.picture(id)
-  } catch {
-    toast('图片保存失败，请检查浏览器储存空间')
+    const images = await collectImages(files)
+    if (closed) return
+    if (active?.id !== note || active.deleted) return toast('已切换备忘录，未插入图片。')
+    editor.pictures(images, position)
+  } catch (e) {
+    if (!closed) toast(e instanceof Error ? e.message : '图片保存失败，请检查浏览器存储空间。')
   }
+}
+
+async function imagesToNote(files: File[], target = folder()) {
+  try {
+    const images = await collectImages(files)
+    if (!images.length || closed) return
+    const note = newNote(target)
+    note.blocks.push(...images.map((image) => ({ ...line('image'), attachmentId: image.id })), line())
+    selection(false)
+    scope = target ? 'f:' + target : 'all'
+    localStorage.setItem(pref('scope'), scope)
+    search.value = ''
+    list.scrollTop = 0
+    app.classList.remove('drawer')
+    ws.edit(note, true, images)
+    openNote(ws.notes.get(note.id)?.note)
+    editor.focus()
+  } catch (e) {
+    if (!closed) toast(e instanceof Error ? e.message : '图片保存失败。')
+  }
+}
+
+async function openHistory() {
+  if (!active || closed) return
+  const id = active.id
+  try {
+    const versions = await ws.db.history(id)
+    if (closed || active?.id !== id || document.querySelector('dialog[open]')) return
+    showHistory(
+      versions,
+      (id) => ws.image(id),
+      (version) => ws.restore(version),
+      (note) => {
+        if (closed) return
+        selection(false)
+        search.value = ''
+        scope = note.folder ? 'f:' + note.folder : 'all'
+        localStorage.setItem(pref('scope'), scope)
+        openNote(note)
+        toast('已恢复。恢复前的内容保留在历史版本中。')
+      },
+    )
+  } catch {
+    if (!closed) toast('暂时无法读取本机历史。')
+  }
+}
+let exporting = false
+async function exportActive() {
+  if (!active || closed || exporting) return
+  exporting = true
+  try {
+    const { name, body } = await exportNotes([active], (id) => ws.image(id))
+    if (!closed) download(name, body)
+  } catch (e) {
+    if (!closed) toast(e instanceof Error ? e.message : '导出失败。')
+  } finally {
+    exporting = false
+  }
+}
+
+async function moveNotes(ids: string[], name: string) {
+  const count = await ws.move(ids, name)
+  if (closed) return
+  selection(false)
+  if (scope !== 'all' && folder() !== name && active && ids.includes(active.id)) selectScope(scope)
+  else drawList()
+  if (count) toast('已移动 ' + count + ' 条备忘录到“' + (name || '未分类') + '”')
 }
 
 async function transition(switching: boolean) {
   if (closed) return
   closed = true
   clearTimeout(renderTimer)
-  dialog.close()
+  closeDialogs()
   app.hidden = true
   search.value = ''
   $('notice').hidden = true
@@ -325,13 +447,16 @@ function modal(mode: string) {
     accountDialog()
     return
   }
-  const moving = mode === 'move'
-  $('heading').textContent = moving ? '移动备忘录' : '新建文件夹'
+  const batch = mode === 'moveSelection'
+  const ids = batch ? [...selecting] : active ? [active.id] : []
+  const moving = mode === 'move' || batch
+  if (batch && !ids.length) return
+  $('heading').textContent = batch ? '移动 ' + ids.length + ' 条备忘录' : moving ? '移动备忘录' : '新建文件夹'
   $('error').textContent = ''
   fields.replaceChildren()
   const input = element('input')
   input.autocomplete = 'off'
-  input.maxLength = 80
+  input.maxLength = 60
   input.required = !moving
   input.placeholder = moving ? '或新建文件夹' : '文件夹名称'
   let choice: HTMLSelectElement | undefined
@@ -343,14 +468,14 @@ function modal(mode: string) {
       option.value = name
       choice.append(option)
     }
-    choice.value = active?.folder || ''
+    choice.value = batch ? folder() : active?.folder || ''
     fields.append(choice)
   }
   fields.append(input)
   logout.hidden = true
   submit.disabled = false
   submit.textContent = moving ? '移动' : '新建'
-  $<HTMLFormElement>('form').onsubmit = (e) => {
+  $<HTMLFormElement>('form').onsubmit = async (e) => {
     e.preventDefault()
     const name = input.value.trim() || choice?.value || ''
     if (!moving && !name) return
@@ -359,8 +484,21 @@ function modal(mode: string) {
       localStorage.setItem(pref('folders'), JSON.stringify([...customFolders]))
     }
     if (moving) {
-      mutate({ folder: name })
-      if (folder() && folder() !== name) selectScope(scope)
+      if (batch || (ids[0] && ws.notes.has(ids[0]))) {
+        submit.disabled = true
+        try {
+          await moveNotes(ids, name)
+        } catch {
+          $('error').textContent = '移动失败，请检查本机存储。'
+          return
+        } finally {
+          submit.disabled = false
+        }
+      } else {
+        if (active) active = { ...active, folder: name }
+        if (folder() && folder() !== name) selectScope(scope)
+        else showEditor()
+      }
     } else selectScope('f:' + name)
     drawList()
     dialog.close()
@@ -383,6 +521,26 @@ function bindings() {
     settings: () => modal('settings'),
     close: () => dialog.close(),
     move: () => modal('move'),
+    select: () => {
+      selection(!multi)
+      drawList()
+    },
+    selectAll: () => {
+      const notes = filtered()
+      if (selecting.size === notes.length) selecting.clear()
+      else for (const n of notes) selecting.add(n.id)
+      drawList()
+    },
+    moveSelection: () => modal('moveSelection'),
+    more: () => menu(!!options.hidden),
+    history: () => {
+      menu()
+      void openHistory()
+    },
+    export: () => {
+      menu()
+      void exportActive()
+    },
     pin: () => mutate({ pinned: !active?.pinned }),
     remove: () => changeDeletion(true),
     restore: () => changeDeletion(false),
@@ -390,6 +548,7 @@ function bindings() {
     image: () => file.click(),
     back: () => {
       app.classList.remove('editing')
+      if (active) ws.leaveNote(active.id)
       ws.schedule(0)
       editor.view.dom.blur()
     },
@@ -408,18 +567,34 @@ function bindings() {
   $('scrim').onclick = () => app.classList.remove('drawer')
   document.addEventListener('pointerdown', (e) => {
     if (!(e.target as Element).closest('#formats,[data-action=format]')) formats.hidden = true
+    if (!(e.target as Element).closest('#options,#more')) menu()
   })
   file.onchange = () => {
-    if (file.files?.[0]) void insert(file.files[0])
+    if (file.files?.length) void insert(Array.from(file.files))
     file.value = ''
   }
-  search.oninput = drawList
+  enableDrop({
+    disabled: () => closed || !!document.querySelector('dialog[open]'),
+    selected: (id) => (multi && selecting.has(id) ? [...selecting] : [id]),
+    insert,
+    create: imagesToNote,
+    move: (ids, target) => void moveNotes(ids, target).catch(() => toast('移动失败，请检查本机存储。')),
+  })
+  search.oninput = () => {
+    drawList()
+    editor.highlight(search.value.trim())
+  }
   search.onkeydown = (e) => {
     if (e.key === 'Enter' && filtered()[0]) openNote(filtered()[0])
   }
   document.onkeydown = (e) => {
-    if (closed || dialog.open || e.isComposing) return
+    if (closed || document.querySelector('dialog[open]') || e.isComposing) return
     if (e.key === 'Escape') {
+      if (multi) {
+        selection(false)
+        drawList()
+      }
+      menu()
       formats.hidden = true
       app.classList.remove('drawer')
     }
@@ -452,14 +627,14 @@ async function boot() {
     if (closed) return
     closed = true
     app.hidden = true
-    dialog.close()
+    closeDialogs()
     void ws.leave().finally(() => location.replace('/'))
   })
   await ws.load()
   editor = new Editor(
     $('editor'),
-    (blocks) => {
-      if (active && !active.deleted) ws.edit({ ...active, blocks })
+    (blocks, images) => {
+      if (active && !active.deleted) ws.edit({ ...active, blocks }, false, images)
     },
     (isComposing) => ws.setComposing(isComposing),
     (id) => ws.image(id),

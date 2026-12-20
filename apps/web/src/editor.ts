@@ -1,10 +1,14 @@
 import { Schema, Fragment, Slice, type Node as PNode, type Mark } from 'prosemirror-model'
-import { EditorState, Plugin, TextSelection, type Command } from 'prosemirror-state'
+import { EditorState, NodeSelection, Plugin, TextSelection, type Command } from 'prosemirror-state'
 import { EditorView, type NodeView } from 'prosemirror-view'
 import { baseKeymap, toggleMark } from 'prosemirror-commands'
 import { history, undo, redo } from 'prosemirror-history'
 import { keymap } from 'prosemirror-keymap'
 import { line, uuid, type Block, type Kind, type Size, type Run } from './model'
+
+import { matches } from './search'
+import { attachmentName, original, preview } from './images'
+import type { StoredImage } from './db'
 
 const schema = new Schema({
   nodes: {
@@ -166,18 +170,34 @@ function lineView(node: PNode, view: EditorView, getPos: () => number | undefine
 
 function pictureView(node: PNode, load: (id: string) => Promise<Blob>): NodeView {
   const dom = document.createElement('figure')
-  dom.className = 'image'
+  dom.className = 'image picture'
+  dom.dataset.attachment = node.attrs.attachmentId
   let active = true,
     url: string | undefined
   const loadImage = async () => {
     dom.textContent = '正在读取图片…'
     try {
-      const blob = await load(node.attrs.attachmentId)
+      const id = node.attrs.attachmentId as string
+      const blob = await original(await load(id))
       if (!active) return
       const img = new Image()
       url = URL.createObjectURL(blob)
       img.src = url
       img.alt = '图片'
+      img.title = '双击或按空格预览 · 右键复制或保存原图'
+      img.draggable = true
+      img.ondragstart = (event) => {
+        const data = event.dataTransfer
+        if (!data || !url) return
+        const name = attachmentName(id, blob.type)
+        data.effectAllowed = 'copy'
+        data.setData('DownloadURL', blob.type + ':' + name + ':' + url)
+        data.setData('text/uri-list', url)
+      }
+      img.ondblclick = img.oncontextmenu = (event: MouseEvent) => {
+        event.preventDefault()
+        preview(id, blob)
+      }
       dom.replaceChildren(img)
     } catch {
       const retry = document.createElement('button')
@@ -186,9 +206,13 @@ function pictureView(node: PNode, load: (id: string) => Promise<Blob>): NodeView
       dom.replaceChildren(retry)
     }
   }
-  void loadImage()
+  // Wait until the note and the new files have entered the same IDB transaction.
+  queueMicrotask(() => {
+    if (active) void loadImage()
+  })
   return {
     dom,
+    stopEvent: (event) => ['dragstart', 'dragend', 'dblclick', 'contextmenu'].includes(event.type),
     ignoreMutation: () => true,
     destroy() {
       active = false
@@ -214,15 +238,37 @@ const enter: Command = (state, send) => {
   return true
 }
 
+export function insertPictures(state: EditorState, ids: string[], position?: number) {
+  const nodes = ids.map((id) => schema.node('picture', { id: uuid(), attachmentId: id }))
+  const tr = state.tr
+  if (position !== undefined) {
+    const point = state.doc.resolve(Math.max(0, Math.min(position, state.doc.content.size)))
+    // near() may select an entire picture at a block boundary. A file drop
+    // never replaces content, even if another node or text was selected.
+    if (!point.parent.isTextblock) {
+      const offset = point.pos + (point.nodeAfter?.type.name === 'picture' ? point.nodeAfter.nodeSize : 0)
+      if (offset === state.doc.content.size || state.doc.nodeAt(offset)?.type.name === 'picture')
+        nodes.push(schema.node('line', { id: uuid() }))
+      tr.insert(offset, nodes)
+      return tr.setSelection(TextSelection.near(tr.doc.resolve(offset + ids.length)))
+    }
+    tr.setSelection(TextSelection.create(state.doc, point.pos))
+  }
+  const end = tr.selection.$to
+  if (!end.parent.isTextblock || end.parentOffset === end.parent.content.size)
+    nodes.push(schema.node('line', { id: uuid() }))
+  return tr.replaceSelection(new Slice(Fragment.from(nodes), 0, 0))
+}
+
 export class Editor {
   readonly view: EditorView
   private loading = false
   constructor(
     root: HTMLElement,
-    save: (blocks: Block[]) => void,
+    save: (blocks: Block[], images?: StoredImage[]) => void,
     composing: (v: boolean) => void,
     load: (id: string) => Promise<Blob>,
-    addFile: (file: File) => void,
+    addFiles: (files: File[]) => void,
   ) {
     this.view = new EditorView(root, {
       state: this.state([line('title')]),
@@ -233,6 +279,19 @@ export class Editor {
         spellcheck: 'false',
       },
       nodeViews: { line: lineView, picture: (n) => pictureView(n, load) },
+      handleKeyDown(view, event) {
+        const selection = view.state.selection
+        if (
+          event.key !== ' ' ||
+          !(selection instanceof NodeSelection) ||
+          selection.node.type.name !== 'picture'
+        )
+          return false
+        const image = (view.nodeDOM(selection.from) as HTMLElement | null)?.querySelector('img')
+        if (!image) return false
+        image.dispatchEvent(new MouseEvent('dblclick', { cancelable: true }))
+        return true
+      },
       handleDOMEvents: {
         compositionstart: () => {
           composing(true)
@@ -244,12 +303,10 @@ export class Editor {
         },
       },
       handlePaste(_, event) {
-        const img = event.clipboardData?.files[0]
-        if (img) {
-          addFile(img)
-          return true
-        }
-        return false
+        const files = Array.from(event.clipboardData?.files ?? [])
+        if (!files.length) return false
+        addFiles(files)
+        return true
       },
       clipboardTextParser(raw) {
         const blocks = raw
@@ -262,7 +319,7 @@ export class Editor {
         const prior = this.view.state
         const next = prior.apply(tr)
         this.view.updateState(next)
-        if (!this.loading && !prior.doc.eq(next.doc)) save(fromDoc(next.doc))
+        if (!this.loading && !prior.doc.eq(next.doc)) save(fromDoc(next.doc), tr.getMeta('images'))
       },
     })
   }
@@ -330,12 +387,25 @@ export class Editor {
     } else this.format(name as Kind)
     this.focus()
   }
-  picture(id: string) {
+  private search = ''
+  highlight(query: string, reveal = false) {
+    if (query !== this.search) {
+      this.search = query
+      this.view.setProps({ decorations: query ? (state) => matches(state.doc, query) : undefined })
+    }
+    if (query && reveal) {
+      this.view.dom.querySelector('.hit')?.scrollIntoView({ block: 'center', inline: 'nearest' })
+    }
+  }
+  pictures(images: StoredImage[], position?: number) {
+    if (!images.length || !this.view.editable) return
     const { state, dispatch } = this.view
-    const pic = schema.node('picture', { id: uuid(), attachmentId: id })
-    const after = schema.node('line', { id: uuid() })
-    const tr = state.tr.replaceSelection(new Slice(Fragment.from([pic, after]), 0, 0))
-    dispatch(tr.scrollIntoView())
+    const tr = insertPictures(
+      state,
+      images.map((image) => image.id),
+      position,
+    )
+    dispatch(tr.setMeta('images', images).scrollIntoView())
     this.focus()
   }
   focus() {

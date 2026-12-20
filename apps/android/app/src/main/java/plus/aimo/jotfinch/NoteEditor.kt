@@ -22,6 +22,7 @@ private class Ink(val multiplier: Float, val bold: Boolean, val strike: Boolean)
         if (strike) p.alpha = 123
     }
 }
+private class SearchHit(color: Int) : BackgroundColorSpan(color)
 private class Indent(padding: Int) : LeadingMarginSpan.Standard(padding)
 private data class Snapshot(val blocks: List<Block>, val offset: Int)
 
@@ -32,7 +33,25 @@ fun sampledImage(path: String, limit: Int): Bitmap? {
     o.inJustDecodeBounds = false
     o.inSampleSize = 1
     while (maxOf(o.outWidth, o.outHeight) / o.inSampleSize > limit) o.inSampleSize *= 2
-    return BitmapFactory.decodeFile(path, o)
+    val source = BitmapFactory.decodeFile(path, o) ?: return null
+    val direction = runCatching {
+        android.media.ExifInterface(path).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)
+    }.getOrDefault(1)
+    if (direction !in 2..8) return source
+    val matrix = Matrix().apply {
+        when (direction) {
+            2 -> setScale(-1f, 1f)
+            3 -> setRotate(180f)
+            4 -> setScale(1f, -1f)
+            5 -> { setRotate(90f); postScale(-1f, 1f) }
+            6 -> setRotate(90f)
+            7 -> { setRotate(-90f); postScale(-1f, 1f) }
+            8 -> setRotate(-90f)
+        }
+    }
+    return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true).also {
+        if (it !== source) source.recycle()
+    }
 }
 
 /** Keep one native input connection. Never replace its Editable while composing Chinese text. */
@@ -45,6 +64,17 @@ class NoteEditor(context: Context, private val app: FinchApp) : EditText(context
     private val cache = LruCache<String,Bitmap>(5)
     private val loading = mutableSetOf<String>()
     private var drawing = false
+    private var needle = ""
+    fun highlight(term: String, blockId: String?) {
+        needle = term.trim()
+        if (needle.isEmpty()) return
+        val row = blocks.indexOfFirst { it.id == blockId }
+        val from = if (row < 0) 0 else blocks.start(row)
+        val index = text.toString().indexOf(needle, from, true)
+        if (index >= 0) setSelection(index)
+        render()
+        post { if (isAttachedToWindow) bringPointIntoView(selectionStart) }
+    }
     private var typing: Run? = null
     private var typingAt = -1
     private val history = ArrayDeque<Snapshot>()
@@ -175,7 +205,7 @@ class NoteEditor(context: Context, private val app: FinchApp) : EditText(context
         val e = text ?: return
         if (e.length != blocks.sumOf { it.plain.length + 1 } - 1) return
         e.getSpans(0, e.length, Any::class.java).forEach {
-            if (it is Ink || it is Indent || it is ImageSpan) e.removeSpan(it)
+            if (it is Ink || it is Indent || it is ImageSpan || it is SearchHit) e.removeSpan(it)
         }
         var offset = 0
         for (block in blocks) {
@@ -213,6 +243,16 @@ class NoteEditor(context: Context, private val app: FinchApp) : EditText(context
                 }
             }
             offset = end + 1
+        }
+        if (needle.isNotEmpty()) {
+            val full = e.toString()
+            var i = full.indexOf(needle, ignoreCase = true)
+            var hits = 0
+            while (i >= 0 && hits++ < 250) {
+                e.setSpan(SearchHit(if (context.dark) 0xff685515.toInt() else 0xffffe484.toInt()),
+                    i, i + needle.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                i = full.indexOf(needle, i + needle.length, true)
+            }
         }
         invalidate()
     }

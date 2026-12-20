@@ -2,6 +2,11 @@ package plus.aimo.jotfinch
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.Intent
+import android.widget.Spinner
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
+import androidx.core.content.FileProvider
 import android.graphics.Bitmap
 import android.app.UiModeManager
 import android.os.Build
@@ -25,6 +30,7 @@ class DeviceTests : Instrumentation() {
     private var options = Bundle()
     private lateinit var main: MainActivity
     private lateinit var app: FinchApp
+    private var inbound: ShareActivity? = null
     private val data get() = targetContext.filesDir
 
     override fun onCreate(arguments: Bundle?) {
@@ -96,6 +102,7 @@ class DeviceTests : Instrumentation() {
     override fun callActivityOnCreate(activity:Activity,state: Bundle?) {
         super.callActivityOnCreate(activity,state)
         if(activity is MainActivity) main=activity
+        if(activity is ShareActivity) inbound=activity
     }
     private fun launch() {
         sendStatus(1,Bundle().apply { putString("step","launch") })
@@ -252,7 +259,7 @@ class DeviceTests : Instrumentation() {
                 login("b")
                 val b=app.space
                 check(!b.file(img).exists() && b.dao.media().isEmpty())
-                check(b.dao.get(id)==null && b.dao.dirty().isEmpty())
+                check(b.dao.get(id)==null && b.dao.dirty().isEmpty() && b.dao.versions(id).isEmpty())
                 check(b.dao.cursor()==22L)
                 check("仅在甲的设备" !in b.dao.folders())
                 ui {
@@ -272,6 +279,7 @@ class DeviceTests : Instrumentation() {
                         service.uploads["a"]?.contentEquals(attachment)==true
                 }
                 check(app.space.dao.cursor()==11L)
+                check(app.space.dao.versions(id).isNotEmpty())
                 check("仅在甲的设备" in app.space.dao.folders())
                 check(app.space.file(img).readBytes().contentEquals(attachment))
                 check(app.space.dao.list(false,null,"乙的独立笔记").isEmpty())
@@ -291,7 +299,7 @@ class DeviceTests : Instrumentation() {
     private fun migrateLibrary() {
         val testName = "legacy-" + uid() + ".db"
         fun database() = androidx.room.Room.databaseBuilder(targetContext, FinchDatabase::class.java, testName)
-            .addMigrations(FinchDatabase.addLibrary).build()
+            .addMigrations(FinchDatabase.addLibrary, FinchDatabase.addHistory).build()
         val original = Note(blocks = listOf(Block(type = "check", runs = listOf(Run("迁移测试", true, "l")))))
         val before = database()
         try {
@@ -302,6 +310,7 @@ class DeviceTests : Instrumentation() {
             val frozen = requireNotNull(old.get(original.id))
             // Reconstruct the v2 schema in a throwaway test database, keeping the original note and outbox.
             before.openHelper.writableDatabase.apply {
+                execSQL("DROP TABLE note_history")
                 execSQL("DROP TABLE local_folders")
                 execSQL("DROP TABLE tasks")
                 version = 2
@@ -550,6 +559,302 @@ class DeviceTests : Instrumentation() {
         }
     }
 
+    private fun historyData() {
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(targetContext, FinchDatabase::class.java).build()
+        try {
+            val dao = db.notes()
+            val source = Note(rev = 7, blocks = listOf(Block(runs = listOf(Run("原文", true, "s")))))
+            dao.pull(listOf(source), 1)
+            val id = source.id
+            var note = source
+            for (i in 1..32) {
+                val edit = note.copy(blocks = listOf(note.blocks.first().copy(runs = listOf(Run("原文" + "续".repeat(i))))))
+                note = dao.save(note, edit)
+            }
+            check(dao.versions(id).size == 1)
+            val before = note
+            val frozen = requireNotNull(dao.prepare(id))
+            val original = requireNotNull(dao.restore(id, dao.versions(id).single().key))
+            check(original.blocks == source.blocks && original.rev == 7L)
+            check(dao.get(id)?.flight == frozen)
+            check(dao.versions(id).size == 2)
+            note = requireNotNull(dao.restore(id, dao.versions(id).first().key))
+            check(note.blocks == before.blocks)
+            for (i in 1..24) note = dao.save(note, note.copy(blocks = listOf(Block(runs = listOf(Run(i.toString()))))))
+            check(dao.versions(id).size == 20)
+            val prior = note
+            dao.save(note, note.copy(deleted = true))
+            check(Note.read(dao.version(id, dao.versions(id).first().key)!!.body).blocks == prior.blocks)
+            check(dao.restore(id, dao.versions(id).first().key) == null)
+        } finally { db.close() }
+    }
+
+    private fun tapDialog(text: String) {
+        until("option unavailable") { node(text)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true }
+        SystemClock.sleep(250)
+    }
+
+    private fun swipeCard(title: String, right: Boolean) {
+        ui {
+            var card: View = views().filterIsInstance<TextView>().first { it.text.toString() == title }
+            while (card !is CardSwipe) card = card.parent as View
+            val time = SystemClock.uptimeMillis()
+            for (i in 0..10) {
+                val action = if (i == 0) MotionEvent.ACTION_DOWN else if (i == 10) MotionEvent.ACTION_UP else MotionEvent.ACTION_MOVE
+                val dx = if (right) .042f else -.042f
+                val e = MotionEvent.obtain(time, time + i*18, action, card.width * (.5f + dx*i), card.height*.5f, 0)
+                card.dispatchTouchEvent(e)
+                e.recycle()
+            }
+        }
+        SystemClock.sleep(350)
+    }
+
+    private fun testReceive(space: Workspace) {
+        val appId = targetContext.packageName
+        uiAutomation.executeShellCommand("am broadcast -n $appId.test/plus.aimo.jotfinch.SampleGrant").use {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(it).readBytes()
+        }
+        val uris = ArrayList(listOf(1,2).map { android.net.Uri.parse("content://$appId.test.test-images/$it.png") })
+        val files = uris.map { targetContext.contentResolver.openInputStream(it)!!.use { stream -> stream.readBytes() } }
+        try {
+            check(runCatching {
+                Incoming.read(Intent(Intent.ACTION_SEND).setType("image/png")
+                    .putExtra(Intent.EXTRA_STREAM, android.net.Uri.parse("file:///invalid")))
+            }.isFailure)
+            val raw = Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT,"https://example.org/path")
+            check(Incoming.read(raw).text == "https://example.org/path")
+            val marker = "图片分享" + uid().take(8)
+            val request = Intent(targetContext, ShareActivity::class.java).apply {
+                action = Intent.ACTION_SEND_MULTIPLE
+                type = "image/png"
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                putExtra(Intent.EXTRA_TEXT, marker)
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            }
+            val input = Incoming.read(request)
+            val before = space.dao.media().size
+            check(runCatching { space.importShare(targetContext, input.copy(files = uris +
+                android.net.Uri.parse("file:///invalid")), "", null) }.isFailure)
+            check(space.dao.media().size == before && space.dao.list(false,null,marker).isEmpty())
+            val staged = space.stageImages(targetContext,uris,true)
+            check(staged.size == 2)
+            staged.forEach { space.file(it.id).delete() }
+            targetContext.startActivity(request)
+            until("share confirmation screen") {
+                var ready = false
+                ui { ready = inbound?.hasWindowFocus() == true }
+                ready
+            }
+            val screen = requireNotNull(inbound)
+            fun controls() = flatten(screen.window.decorView)
+            fun ready() = controls().filterIsInstance<TextView>().first { it.text.toString() == "确认保存" }
+            SystemClock.sleep(450)
+            ui {
+                val account = controls().filterIsInstance<Spinner>().first()
+                check(account.selectedItemPosition == 0 && account.count == 2)
+                account.setSelection(1)
+            }
+            SystemClock.sleep(500)
+            check(space.dao.list(false, null, marker).isEmpty())
+            ui { check(ready().isEnabled && ready().performClick()) }
+            until("confirmed import") { space.dao.list(false,null,marker).size == 1 }
+            val item = space.dao.list(false,null,marker).single()
+            val note = Note.read(space.dao.get(item.id)!!.body)
+            val images = note.blocks.mapNotNull { it.attachmentId }
+            check(images.size == 2 && images[0] != images[1])
+            for (i in 0..1) check(files[i].contentEquals(space.file(images[i]).readBytes()))
+            val archive = space.makeArchive(targetContext.cacheDir, item.id)
+            try {
+                java.util.zip.ZipFile(archive).use { zip ->
+                    check(zip.size() == 3)
+                    for (i in 0..1) {
+                        val bytes = zip.getInputStream(zip.getEntry("images/picture-" + (i+1) + ".png")).use { it.readBytes() }
+                        check(files[i].contentEquals(bytes))
+                    }
+                }
+            } finally { archive.delete() }
+            val copy = targetContext.clipboardImage(space.file(images[0]),"image/png")
+            check(copy.scheme == "content" && copy.authority == "$appId.images")
+            check(targetContext.contentResolver.openInputStream(copy)!!.use { it.readBytes() }.contentEquals(files[0]))
+            check(runCatching { FileProvider.getUriForFile(targetContext,"$appId.images", space.file(images[0])) }.isFailure)
+            val destination = File(targetContext.cacheDir,"clipboard/test-" + uid() + ".png")
+            val writeTo = FileProvider.getUriForFile(targetContext,"$appId.images",destination)
+            try {
+                targetContext.writeDocument(space.file(images[0]),writeTo)
+                check(destination.readBytes().contentEquals(files[0]))
+            } finally { destination.delete() }
+            val picture = open(marker)
+            ui { picture.imageClick(images[0]) }
+            tapDialog("放大")
+            tapDialog("缩小")
+            tapDialog("关闭")
+            click("完成")
+            val single = Incoming.read(Intent(Intent.ACTION_SEND).setType("image/png")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra(Intent.EXTRA_STREAM,uris.first()))
+            val appended = space.importShare(targetContext, single, note.folder, note.id)
+            check(appended.id == note.id && appended.blocks.count { it.type == "image" } == 3)
+            check(space.dao.versions(note.id).isNotEmpty())
+            val unavailable = Note(blocks = listOf(Block(type = "image",attachmentId = uid())))
+            space.dao.save(unavailable, unavailable)
+            check(runCatching { space.makeArchive(targetContext.cacheDir, unavailable.id) }.exceptionOrNull() is MissingPicture)
+        } finally {
+            inbound = null
+        }
+    }
+
+    private fun shareRaces(space: Workspace) {
+        val person = requireNotNull(space.account)
+        fun sendText(value: String): ShareActivity {
+            inbound = null
+            targetContext.startActivity(Intent(targetContext, ShareActivity::class.java).apply {
+                action = Intent.ACTION_SEND
+                type = "text/plain"
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(Intent.EXTRA_TEXT, value)
+            })
+            until("text receiver launch") {
+                var ready = false
+                ui { ready = inbound?.hasWindowFocus() == true }
+                ready
+            }
+            val screen = requireNotNull(inbound)
+            SystemClock.sleep(400)
+            ui {
+                val account = flatten(screen.window.decorView).filterIsInstance<Spinner>().first()
+                check(account.selectedItemPosition == 0 && account.count == 2)
+                account.setSelection(1)
+            }
+            SystemClock.sleep(550)
+            return screen
+        }
+        fun confirm(screen: ShareActivity) {
+            ui {
+                val button = flatten(screen.window.decorView).filterIsInstance<TextView>().first { it.text.toString() == "确认保存" }
+                check(button.isEnabled && button.performClick())
+            }
+            until("close share") { screen.isFinishing || screen.isDestroyed }
+            SystemClock.sleep(450)
+        }
+        val seed = Note(blocks = listOf(Block(type = "title", runs = listOf(Run("离线中的备忘")))))
+        space.dao.save(seed,seed)
+        ui { main.onChange() }
+        val editor = open("离线中的备忘")
+        ui {
+            editor.setSelection(editor.length())
+            editor.text.append("\n留在原窗口的修改")
+        }
+        val sharedURL = "https://example.org/path/" + uid()
+        val first = sendText(sharedURL)
+        ui {
+            val picker = flatten(first.window.decorView).filterIsInstance<Spinner>().last()
+            picker.setSelection((1 until picker.count).first { picker.getItemAtPosition(it).toString().contains("离线中的备忘") })
+        }
+        confirm(first)
+        val saved = Note.read(space.dao.get(seed.id)!!.body)
+        check(saved.blocks.any { it.plain == sharedURL })
+        check(saved.blocks.any { it.plain == "留在原窗口的修改" })
+        until("original editor receives append") {
+            var ok = false
+            ui { ok = editor.blocks == saved.blocks }
+            ok
+        }
+        val marker = "过期目标" + uid()
+        val second = sendText(marker)
+        ui { app.signOut() }
+        confirm(second)
+        check(app.space.account == null && app.space.dao.list(false,null,marker).isEmpty())
+        val archived = Workspace(targetContext,person,null)
+        try {
+            check(archived.dao.list(false,null,marker).isEmpty())
+            check(Note.read(archived.dao.get(seed.id)!!.body) == saved)
+        } finally { archived.close() }
+    }
+
+    private fun features() {
+        check(!app.settings.configured)
+        launch()
+        AccountEndpoint().use { service ->
+            try {
+                var start = ""
+                ui { start = app.loginUrl(service.root,true) }
+                callback(service.issue(start,"features"))
+                until("offline workspace") { app.space.account?.id == "features" && app.status == "已同步" }
+                ui { app.pause(true) }
+                val space = app.space
+                val dao = space.dao
+                val title = "城市寻访"
+                val term = "林中小路"
+                val sample = Note(blocks = listOf(Block(type="title", runs=listOf(Run(title)))) +
+                    List(12) { Block(runs = listOf(Run("第" + it + "个地点"))) } +
+                    Block(runs = listOf(Run(term,true,"l"))))
+                val other = Note(blocks = listOf(Block(type="title", runs=listOf(Run("美术馆")))))
+                dao.save(other,other)
+                dao.save(sample,sample)
+                check(dao.editFolder(null,"归档集") == null)
+                ui { main.onChange() }
+                shown(title)
+                sendStatus(1, Bundle().apply { putString("stage","search") })
+                ui { views().filterIsInstance<EditText>().single().setText(term) }
+                shown("1 条备忘")
+                ui {
+                    val hits = views().filterIsInstance<TextView>().mapNotNull { it.text as? Spanned }
+                    check(hits.any { it.getSpans(0,it.length,BackgroundColorSpan::class.java).isNotEmpty() })
+                }
+                val field = open(title)
+                ui {
+                    check(field.selectionStart == field.text.toString().indexOf(term))
+                    check(field.text.getSpans(0,field.length(),BackgroundColorSpan::class.java).isNotEmpty())
+                    field.text.replace(field.selectionStart,field.length(),"改成新内容")
+                }
+                until("history") { dao.versions(sample.id).isNotEmpty() }
+                click("更多")
+                tapDialog("版本历史")
+                until("restore preview") {
+                    val root = uiAutomation.rootInActiveWindow
+                    root != null && root.packageName.toString() == targetContext.packageName &&
+                        root.findAccessibilityNodeInfosByText(title).any { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                }
+                tapDialog("恢复此版本")
+                until("restore") { Note.read(dao.get(sample.id)!!.body).blocks == sample.blocks }
+                check(dao.versions(sample.id).size >= 2)
+                click("完成")
+                click("清空搜索")
+                shown("2 条备忘")
+                sendStatus(1, Bundle().apply { putString("stage","card actions") })
+                swipeCard(title,true)
+                check(dao.get(sample.id)!!.pinned)
+                swipeCard(title,false)
+                check(dao.get(sample.id)!!.deleted)
+                click("打开侧栏")
+                SystemClock.sleep(400)
+                click("最近删除，1")
+                SystemClock.sleep(400)
+                open(title)
+                tapLabel("恢复此笔记")
+                shown("最近删除为空")
+                ui { @Suppress("DEPRECATION") main.onBackPressed() }
+                shown("2 条备忘")
+                ui {
+                    var card: View = views().filterIsInstance<TextView>().first { it.text.toString()==title }
+                    while (!card.isLongClickable) card = card.parent as View
+                    check(card.performLongClick())
+                }
+                tapDialog("多选移动")
+                click("选择备忘")
+                tapLabel("移动 (2)")
+                tapDialog("归档集")
+                until("batch move") { dao.list(false,"归档集","").size == 2 }
+                sendStatus(1, Bundle().apply { putString("stage","share, view and export") })
+                testReceive(space)
+                sendStatus(1, Bundle().apply { putString("stage","stale account and in-flight edits") })
+                shareRaces(space)
+                check(service.posts.isEmpty() && service.uploads.isEmpty())
+            } finally { ui { if (app.space.account?.root == service.root) app.signOut() } }
+        }
+    }
+
     override fun onStart() {
         val result=Bundle()
         try {
@@ -559,10 +864,12 @@ class DeviceTests : Instrumentation() {
             val mode=options.getString("mode") ?: "smoke"
             rejection()
             libraryData()
+            historyData()
             migrateLibrary()
             when(mode) {
                 "smoke" -> smoke()
                 "library" -> library()
+                "features" -> features()
                 "accounts" -> accounts()
                 "prepare","exchange","signout" -> linked(mode)
                 else -> error("Unknown mode")

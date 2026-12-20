@@ -26,7 +26,9 @@
         </div>
         <nav id="folders" aria-label="文件夹"></nav>
         <div id="bottom">
-          <button data-action="settings" id="settings" title="账号与同步"><i id="avatar"></i><span id="who">统一登录</span></button>
+          <button data-action="settings" id="settings" title="账号与同步">
+            <i id="avatar"></i><span id="who">统一登录</span>
+          </button>
           <button data-action="settings" class="sync-state" title="同步状态"></button>
         </div>
       </aside>
@@ -34,12 +36,18 @@
         <div class="bar">
           <button class="reveal" data-icon="sidebar" data-action="sidebar" title="展开边栏"></button>
           <h1 id="section"></h1>
+          <button id="select" data-action="select" title="选择多条备忘录">选择</button>
           <button data-icon="compose" data-action="new" title="新建备忘录 (⌘N)"></button>
         </div>
         <label class="search"
           ><i data-icon="search"></i
           ><input id="search" type="search" placeholder="搜索备忘录" autocomplete="off"
         /></label>
+        <div id="batch" hidden>
+          <button data-action="selectAll">全选</button>
+          <span id="selection-count" aria-live="polite"></span>
+          <button id="move-selection" data-action="moveSelection" data-icon="folder">移动</button>
+        </div>
         <div id="list"></div>
         <div class="list-footer">
           <span id="count"></span><button class="sync-state" data-action="settings"></button>
@@ -62,8 +70,22 @@
             <button data-action="remove" data-icon="trash" title="移到最近删除"></button>
           </div>
           <button data-action="restore" id="restore" hidden>恢复备忘录</button>
+          <button
+            id="more"
+            data-action="more"
+            title="更多操作"
+            aria-expanded="false"
+            aria-controls="options"
+            data-icon="more"
+          ></button>
           <button class="small-compose" data-action="new" data-icon="compose" title="新建备忘录"></button>
         </header>
+        <div id="options" hidden>
+          <button data-action="history" data-icon="history">历史版本</button>
+          <button data-action="export" data-icon="download" title="导出 Markdown 和原图">
+            导出 Markdown
+          </button>
+        </div>
         <div id="formats" hidden>
           <div class="group styles">
             <button data-format="title">标题</button><button data-format="heading">小标题</button
@@ -89,7 +111,7 @@
           </div>
         </div>
         <div id="blank" hidden></div>
-        <input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden />
+        <input type="file" id="file" multiple accept="image/png,image/jpeg,image/webp" hidden />
       </article>
     </main>
     <dialog id="dialog">
@@ -104,6 +126,29 @@
           <button type="button" id="logout">退出登录</button><button type="submit" id="submit">确定</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="viewer" aria-label="图片预览">
+      <div class="viewer-tools">
+        <output></output>
+        <button id="zoom-image">实际大小</button>
+        <button id="copy-image" data-icon="copy">复制</button>
+        <button id="save-image" data-icon="download">保存原图</button>
+        <button id="close-viewer" data-icon="x" title="关闭图片"></button>
+      </div>
+      <div class="canvas"><img alt="原图" /></div>
+    </dialog>
+    <dialog id="versions" aria-labelledby="versions-title">
+      <div class="dialog-heading">
+        <h2 id="versions-title">历史版本</h2>
+        <button id="close-versions" data-icon="x" title="关闭历史版本"></button>
+      </div>
+      <p id="version-info"></p>
+      <select id="pick-version" aria-label="本机保存的版本"></select>
+      <div id="version-preview"></div>
+      <div class="actions">
+        <p id="version-state" role="status"></p>
+        <button id="restore-version">恢复此版本</button>
+      </div>
     </dialog>
     <div id="notice" role="status" hidden></div>
     <script type="module" src="/src/main.ts"></script>

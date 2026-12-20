@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <provider
+            android:name="plus.aimo.jotfinch.SampleProvider"
+            android:authorities="${applicationId}.test-images"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <receiver
+            android:name="plus.aimo.jotfinch.SampleGrant"
+            android:permission="android.permission.DUMP"
+            android:exported="true" />
+    </application>
+</manifest>
