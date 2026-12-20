@@ -1,0 +1,249 @@
+name: Build and release Jotfinch
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jf-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    name: Check version and release source
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      name: ${{ steps.meta.outputs.version }}
+      code: ${{ steps.meta.outputs.code }}
+      publish: ${{ steps.meta.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(jq -er '.version' package.json)
+          [[ "$version" =~ ^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$ ]]
+          IFS=. read -r major minor patch <<< "$version"
+          code=$((major * 10000 + minor * 100 + patch))
+          (( code > 0 ))
+          publish=false
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" ]]
+            git merge-base --is-ancestor HEAD origin/main
+            publish=true
+          fi
+          {
+            echo "version=$version"
+            echo "code=$code"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+
+  server-web:
+    needs: version
+    name: Server and offline Web
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.x
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - name: Package deployment files
+        run: |
+          set -euo pipefail
+          pnpm package:server
+          tar -tzf artifacts/jotfinch-server.tar.gz > "$RUNNER_TEMP/server-files"
+          grep -qx 'apps/server/README.md' "$RUNNER_TEMP/server-files"
+          grep -q '^apps/server/migrations/.*\.sql$' "$RUNNER_TEMP/server-files"
+          grep -qx 'apps/server/dist/index.js' "$RUNNER_TEMP/server-files"
+          if grep -Eq '(^|/)(\.env|\.env\.(prod|production|test|local)|node_modules|\.git)(/|$)' "$RUNNER_TEMP/server-files"; then
+            echo "::error::Unexpected file in server archive"
+            exit 1
+          fi
+          test -s apps/web/dist/index.html
+          (cd apps/web/dist && zip -q -r ../../../artifacts/jotfinch-web.zip .)
+          unzip -tq artifacts/jotfinch-web.zip
+          js=$(find apps/web/dist -type f -name '*.js' -exec gzip -cn {} \; | wc -c)
+          echo "Web JS (all chunks, gzip) $js bytes" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-web-server
+          path: |
+            artifacts/jotfinch-server.tar.gz
+            artifacts/jotfinch-web.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  mac:
+    needs: version
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: apps/mac
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swift test
+      - name: Build and verify disk image
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.version.outputs.name }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == "$ARCH" ]]
+          ./scripts/build-dmg.sh "$ARCH"
+          size=$(stat -f %z "dist/Jotfinch-macOS-$ARCH.dmg")
+          echo "$ARCH DMG $size bytes" >> "$GITHUB_STEP_SUMMARY"
+          if (( size > 15 * 1024 * 1024 )); then echo "::warning::DMG exceeds 15 MiB budget"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-mac-${{ matrix.arch }}
+          path: apps/mac/dist/Jotfinch-macOS-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  android:
+    needs: version
+    name: Android tests and unsigned builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION_NAME: ${{ needs.version.outputs.name }}
+      VERSION_CODE: ${{ needs.version.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Prepare SDK 35
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+      - working-directory: apps/android
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+      - name: Check release package
+        run: |
+          set -euo pipefail
+          package=apps/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          test -s "$package"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$package"
+          size=$(stat -c %s "$package")
+          echo "Android unsigned release $size bytes" >> "$GITHUB_STEP_SUMMARY"
+          if (( size > 10 * 1024 * 1024 )); then echo "::warning::APK exceeds 10 MiB budget"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-android
+          path: apps/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign:
+    name: Sign Android on isolated runner
+    needs: [version, android, server-web, mac]
+    if: needs.version.outputs.publish == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Do not check out or run project code in this job.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-android
+          path: unsigned
+      - run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"'
+      - name: Sign and check certificate
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/jotfinch.keystore
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$signer" sign --ks "$ANDROID_KEYSTORE_PATH" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out Jotfinch-Android.apk unsigned/app-release-unsigned.apk
+          expected=637e2ac31ebe4a218fa6d73cb63982c73b35caba35c1bdbd8db0940849903be5
+          digest=$("$signer" verify --print-certs Jotfinch-Android.apk | awk '/^Signer #1 certificate SHA-256 digest:/{print $NF}')
+          [[ "$digest" == "$expected" ]]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-android
+          path: Jotfinch-Android.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Publish verified assets
+    needs: [version, sign]
+    if: needs.version.outputs.publish == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: assets
+          merge-multiple: true
+      - name: Assemble checksums
+        working-directory: assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=(Jotfinch-Android.apk Jotfinch-macOS-arm64.dmg Jotfinch-macOS-x86_64.dmg jotfinch-web.zip jotfinch-server.tar.gz)
+          for file in "${files[@]}"; do test -s "$file" && test ! -L "$file" || exit 1; done
+          sha256sum "${files[@]}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Create preview release
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Jotfinch $GITHUB_REF_NAME" --prerelease \
+            --notes "轻量备忘录预览版，支持 macOS、Android 和 Web。Mac 为 ad hoc 签名，未经 Apple 公证。Android APK 使用正式密钥签名。自托管请下载 Web 和服务端部署包，安装前可使用 SHA256SUMS 核验文件。构建提交 $GITHUB_SHA。" \
+            Jotfinch-Android.apk Jotfinch-macOS-arm64.dmg Jotfinch-macOS-x86_64.dmg \
+            jotfinch-web.zip jotfinch-server.tar.gz SHA256SUMS
