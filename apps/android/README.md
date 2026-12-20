@@ -1,0 +1,34 @@
+# Jotfinch for Android
+
+Android 8.0 及以上。首次打开即可离线编辑。连接个人服务时点右上角云图标，填入 HTTPS 根地址与同步密钥。同步成功后绑定本地笔记库到该地址。暂停同步或移除密钥不会清空本地数据。
+
+首行默认标题，回车切换到正文。底栏可加粗、切换字号、插入清单与列表、导入不超过 10 MiB 的 JPEG、PNG、WebP 图片。长按列表项目可置顶、移动或放入最近删除。撤销与重做在当前编辑会话内可用。
+
+## 本机构建
+
+使用 JDK 17、Android SDK 35 和仓库自带 Gradle Wrapper，在本目录运行以下命令。
+
+```sh
+./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+```
+
+- 测试 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`，应用 ID 为 `plus.aimo.jotfinch.debug`。
+- 发布应用 ID 为 `plus.aimo.jotfinch`。未配置签名时生成 `app/build/outputs/apk/release/app-release-unsigned.apk`。
+- 签名作业在环境中传入 `ANDROID_KEYSTORE_PATH`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。签名成功后文件为 `app/build/outputs/apk/release/app-release.apk`。通过 `VERSION_CODE`、`VERSION_NAME` 指定发布版本。私钥与真实配置不得加入仓库。
+
+## 真机测试
+
+选用独立的测试安装和空的同步配置。仪表测试会在调试包内新建一条含当前时间的合成清单。下列命令中的 `ANDROID_SERIAL` 为目标设备编号。
+
+```sh
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s "$ANDROID_SERIAL" shell am instrument -w plus.aimo.jotfinch.debug.test/plus.aimo.jotfinch.DeviceTests
+```
+
+输出 `result=passed` 表示新建、清单、加粗、勾选、落盘和重新打开通过。端到端模式另需隔离的测试服务、测试账号和专用的清单样本。仅允许 HTTP 回环地址用于本机调试，可用 ADB reverse 转发服务端口。
+
+## 数据边界
+
+Room 事务保存本地工作副本、服务端基线与冻结的发件记录。断线重试沿用相同操作 ID，上一批次的回执不能覆盖后续输入。同步失败时保留原始内容，无法自动合并时保留冲突副本。图片在单独队列传输，WorkManager 按网络可用条件补传。密钥由 Android Keystore 加密保存。正文与附件存于应用私有目录，卸载或清除数据会删除尚未上传的本地内容。
