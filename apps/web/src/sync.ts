@@ -1,0 +1,259 @@
+import type { Note, Row } from './model'
+import { accept, freeze, lines, ready } from './model'
+import type { Store } from './db'
+
+class Problem extends Error {
+  constructor(readonly status: number) {
+    super('sync')
+  }
+}
+async function api<T>(path: string, body?: unknown, method = body ? 'POST' : 'GET'): Promise<T> {
+  const r = await fetch('/api/' + path, {
+    method,
+    credentials: 'same-origin',
+    ...(body ? { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } } : {}),
+    signal: AbortSignal.timeout(15000),
+  })
+  if (!r.ok && !(r.status === 409 && path === 'notes')) throw new Problem(r.status)
+  return r.json()
+}
+
+export class Workspace {
+  readonly notes = new Map<string, Row>()
+  cursor = 0
+  enabled = localStorage.getItem('sync') === 'on'
+  private events?: EventSource
+  private timer = 0
+  private retry = 1000
+  private dirtySince = 0
+  private busy = false
+  private again = false
+  private writing = 0
+  private failed = false
+  private filesBusy = false
+  private pendingImages = false
+  private disconnected = false
+  private needsLogin = false
+  private blocked = false
+  private composing = false
+  constructor(
+    readonly db: Store,
+    readonly update: (changed?: string[]) => void,
+  ) {}
+  async load() {
+    const initial = await this.db.initial()
+    for (const row of initial.rows) this.notes.set(row.note.id, row)
+    this.cursor = initial.cursor
+    this.pendingImages = (await this.db.uploads()).length > 0
+  }
+  start() {
+    window.addEventListener('online', () => {
+      this.retry = 1000
+      this.wake()
+    })
+    window.addEventListener('offline', () => {
+      this.closeEvents()
+      this.update()
+    })
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.closeEvents()
+        this.schedule(0)
+      } else this.wake()
+    })
+    this.wake()
+  }
+  wake() {
+    if (!this.enabled || this.needsLogin || !navigator.onLine || document.hidden) return
+    if (!this.events) {
+      this.events = new EventSource('/api/events')
+      this.events.onmessage = (e) => {
+        if (JSON.parse(e.data).cursor > this.cursor) this.schedule(0)
+      }
+      this.events.onerror = () => this.schedule(5000)
+    }
+    this.schedule(0)
+  }
+  closeEvents() {
+    this.events?.close()
+    this.events = undefined
+  }
+  async login(key: string) {
+    await api('session', { key })
+    localStorage.setItem('sync', 'on')
+    this.enabled = true
+    this.needsLogin = false
+    this.retry = 1000
+    this.wake()
+    this.update()
+  }
+  async logout() {
+    await api('session', undefined, 'DELETE')
+    this.enabled = false
+    this.closeEvents()
+    localStorage.removeItem('sync')
+    this.update()
+  }
+  status() {
+    if (this.failed) return '本机保存失败'
+    if (this.writing) return '正在保存'
+    if (!this.enabled) return '已存本机'
+    if (this.needsLogin) return '请重新登录'
+    if (!navigator.onLine || this.disconnected) return '离线 · 已存本机'
+    if (this.blocked) return '同步异常 · 已存本机'
+    if ([...this.notes.values()].some((row) => row.dirty)) return this.busy ? '正在同步' : '本机已存 · 待同步'
+    if (this.pendingImages) return '图片待上传'
+    return '已同步'
+  }
+  setComposing(value: boolean) {
+    this.composing = value
+    if (!value) this.schedule(400)
+  }
+  edit(note: Note, now = false) {
+    const row = this.notes.get(note.id)
+    if (!row && !lines(note).length) return
+    this.persist([{ ...row, note: { ...note, updatedAt: Date.now() }, dirty: true }])
+      .then(() => {
+        if (!this.dirtySince) this.dirtySince = Date.now()
+        this.schedule(now ? 0 : Math.min(400, Math.max(0, this.dirtySince + 2000 - Date.now())))
+      })
+      .catch(() => this.fail())
+  }
+  fail() {
+    this.failed = true
+    this.update()
+  }
+  private async persist(rows: Row[], cursor?: number) {
+    for (const row of rows) this.notes.set(row.note.id, row)
+    this.writing++
+    this.update(rows.map((row) => row.note.id))
+    try {
+      await this.db.save(rows, cursor)
+      if (cursor !== undefined) this.cursor = cursor
+    } catch (e) {
+      this.fail()
+      throw e
+    } finally {
+      this.writing--
+      this.update()
+    }
+  }
+  schedule(ms: number) {
+    clearTimeout(this.timer)
+    if (!this.enabled || !navigator.onLine || this.needsLogin || this.failed) return
+    this.timer = window.setTimeout(() => void this.sync(), ms)
+  }
+  private async sync() {
+    if (this.busy) {
+      this.again = true
+      return
+    }
+    if (!this.enabled || this.composing || this.failed || !navigator.onLine || this.needsLogin) return
+    this.busy = true
+    this.dirtySince = 0
+    this.update()
+    let delay = 0
+    try {
+      this.blocked = false
+      for (const id of [...this.notes.keys()]) {
+        const local = this.notes.get(id)!
+        if (!local.dirty || !this.enabled || this.composing) continue
+        const pending = freeze(local)
+        if (!local.pending) await this.persist([{ ...local, pending }])
+        let response
+        try {
+          response = await api<{ note: Note; error?: string }>('notes', pending)
+        } catch (e) {
+          if (e instanceof Problem && [400, 413, 422].includes(e.status)) {
+            this.blocked = true
+            continue
+          }
+          throw e
+        }
+        if (this.composing) break
+        const rows = accept(this.notes.get(id)!, response.note, !!response.error)
+        await this.persist(rows)
+        if (rows.some((row) => row.dirty)) this.again = true
+      }
+      let more = true
+      while (more && this.enabled && !this.composing) {
+        const page = await api<{ cursor: number; notes: Note[]; more: boolean }>(
+          'changes?since=' + this.cursor,
+        )
+        if (this.composing) break
+        const rows = page.notes
+          .filter((n) => {
+            const existing = this.notes.get(n.id)
+            return !existing || (!existing.dirty && n.rev > existing.note.rev)
+          })
+          .map(ready)
+        if (page.cursor !== this.cursor || rows.length) await this.persist(rows, page.cursor)
+        more = page.more
+      }
+      this.disconnected = false
+      this.retry = 1000
+      if (!this.filesBusy) void this.uploadImages()
+    } catch (e) {
+      if (e instanceof Problem && e.status === 401) {
+        this.needsLogin = true
+        this.closeEvents()
+      } else {
+        this.disconnected = true
+        delay = this.retry + Math.floor(Math.random() * 250)
+        this.retry = Math.min(60000, this.retry * 2)
+      }
+    } finally {
+      this.busy = false
+      if (this.again || delay) this.schedule(delay || 50)
+      this.again = false
+      this.update()
+    }
+  }
+  async saveImage(id: string, blob: Blob) {
+    await this.db.image({ id, body: blob, pending: true })
+    this.pendingImages = true
+  }
+  async image(id: string): Promise<Blob> {
+    const cached = await this.db.getImage(id)
+    if (cached) return cached.body
+    if (!this.enabled) throw new Error('offline')
+    const { url } = await api<{ url: string }>('attachments/' + encodeURIComponent(id))
+    const res = await fetch(url, { signal: AbortSignal.timeout(30000) })
+    if (!res.ok) throw new Problem(res.status)
+    const body = await res.blob()
+    await this.db.image({ id, body, pending: false })
+    return body
+  }
+  private async uploadImages() {
+    this.filesBusy = true
+    try {
+      for (const key of await this.db.uploads()) {
+        if (!this.enabled || !navigator.onLine) break
+        const file = await this.db.getImage(String(key))
+        if (!file?.pending) continue
+        const body = file.body
+        try {
+          const { url } = await api<{ url: string }>('attachments', {
+            id: file.id,
+            size: body.size,
+            contentType: body.type,
+          })
+          const res = await fetch(url, {
+            method: 'PUT',
+            body,
+            headers: { 'Content-Type': body.type },
+            signal: AbortSignal.timeout(45000),
+          })
+          if (res.ok) await this.db.image({ ...file, pending: false })
+        } catch {
+          /* queue remains durable */
+        }
+      }
+      this.pendingImages = (await this.db.uploads()).length > 0
+      if (this.pendingImages) window.setTimeout(() => this.schedule(0), 30000)
+    } finally {
+      this.filesBusy = false
+      this.update()
+    }
+  }
+}

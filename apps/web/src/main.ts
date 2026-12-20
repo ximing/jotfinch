@@ -1,0 +1,416 @@
+import 'prosemirror-view/style/prosemirror.css'
+import './style.css'
+import { openDB } from './db'
+import { Editor } from './editor'
+import { icon } from './icons'
+import { newNote, lines, uuid, type Note } from './model'
+import { Workspace } from './sync'
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
+function element<K extends keyof HTMLElementTagNameMap>(tag: K, value = '', cls = '') {
+  const e = document.createElement(tag)
+  e.textContent = value
+  e.className = cls
+  return e
+}
+const mobile = () => matchMedia('(max-width: 720px)').matches
+const app = $('app'),
+  list = $('list'),
+  search = $<HTMLInputElement>('search'),
+  formats = $('formats')
+const dialog = $<HTMLDialogElement>('dialog'),
+  fields = $('fields'),
+  submit = $<HTMLButtonElement>('submit'),
+  logout = $<HTMLButtonElement>('logout')
+const file = $<HTMLInputElement>('file')
+const DATE = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: 'long',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+const TIME = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const SHORT = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric' })
+let notice = 0
+function toast(s: string) {
+  clearTimeout(notice)
+  $('notice').textContent = s
+  $('notice').hidden = false
+  notice = window.setTimeout(() => ($('notice').hidden = true), 3500)
+}
+for (const el of document.querySelectorAll<HTMLElement>('[data-icon]')) {
+  el.append(icon(el.dataset.icon!))
+  if (el.title) el.setAttribute('aria-label', el.title)
+}
+let ws: Workspace,
+  editor: Editor,
+  active: Note | undefined,
+  drawn = '',
+  scope = 'all',
+  renderTimer = 0
+const customFolders = new Set<string>(JSON.parse(localStorage.getItem('folders') || '[]'))
+const all = () => [...ws.notes.values()].map((r) => r.note)
+const folders = () =>
+  [
+    ...new Set([
+      ...customFolders,
+      ...all()
+        .map((n) => n.folder)
+        .filter(Boolean),
+    ]),
+  ].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+const folder = () => (scope.startsWith('f:') ? scope.slice(2) : '')
+const category = () => (scope === 'trash' ? '最近删除' : scope === 'all' ? '全部备忘录' : folder())
+function filtered() {
+  const term = search.value.trim().toLowerCase()
+  return all()
+    .filter(
+      (n) =>
+        n.deleted === (scope === 'trash') &&
+        (!folder() || n.folder === folder()) &&
+        (!term || lines(n).join(' ').toLowerCase().includes(term)),
+    )
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
+}
+function nav(where: string, key: string, label: string, kind: string, count: number) {
+  const btn = element('button')
+  btn.append(icon(kind), element('span', label), element('small', String(count)))
+  btn.classList.toggle('selected', scope === key)
+  btn.onclick = () => selectScope(key)
+  $(where).append(btn)
+}
+function drawList() {
+  const notes = all(),
+    visible = filtered()
+  $('section').textContent = category()
+  $('inbox').replaceChildren()
+  $('folders').replaceChildren()
+  const alive = notes.filter((n) => !n.deleted)
+  nav('inbox', 'all', '全部备忘录', 'note', alive.length)
+  nav('inbox', 'trash', '最近删除', 'trash', notes.length - alive.length)
+  for (const name of folders())
+    nav('folders', 'f:' + name, name, 'folder', alive.filter((n) => n.folder === name).length)
+  const today = new Date().setHours(0, 0, 0, 0),
+    yesterday = today - 86400000
+  let group = ''
+  const fragment = document.createDocumentFragment()
+  for (const n of visible) {
+    const label = n.pinned
+      ? '置顶'
+      : n.updatedAt >= today
+        ? '今天'
+        : n.updatedAt >= yesterday
+          ? '昨天'
+          : n.updatedAt >= today - 6 * 86400000
+            ? '过去 7 天'
+            : '更早'
+    if (group !== label) {
+      const heading = element('h3', label)
+      if (label === '置顶') heading.prepend(icon('pin'))
+      fragment.append(heading)
+      group = label
+    }
+    const [title, ...body] = lines(n)
+    const b = element('button', '', 'row')
+    b.classList.toggle('selected', n.id === active?.id)
+    const summary = element('span', '', 'summary')
+    summary.append(
+      element('time', (n.updatedAt >= today ? TIME : SHORT).format(n.updatedAt)),
+      element('span', body[0] || '无附加文本'),
+    )
+    b.append(element('strong', title || '新备忘录'), summary)
+    if (n.folder && scope === 'all') {
+      const path = element('span', n.folder, 'location')
+      path.prepend(icon('folder'))
+      b.append(path)
+    }
+    b.onclick = () => openNote(n)
+    fragment.append(b)
+  }
+  if (!visible.length)
+    fragment.append(
+      element(
+        'div',
+        search.value ? '没有找到匹配的备忘录' : scope === 'trash' ? '没有最近删除的备忘录' : '还没有备忘录',
+        'no-notes',
+      ),
+    )
+  list.replaceChildren(fragment)
+  $('count').textContent = visible.length + ' 条备忘录'
+}
+function showEditor() {
+  const n = active
+  const readonly = !n || n.deleted
+  $('writing-tools').hidden = readonly
+  $('note-tools').hidden = readonly
+  $('restore').hidden = !n?.deleted
+  $('page').hidden = !n
+  $('blank').hidden = !!n
+  if (!n) {
+    $('blank').textContent = '未选择备忘录'
+    return
+  }
+  $('date').textContent = DATE.format(n.updatedAt)
+  $('breadcrumb').textContent = n.folder
+  const pin = document.querySelector<HTMLButtonElement>('[data-action=pin]')!
+  pin.classList.toggle('active', n.pinned)
+  pin.title = n.pinned ? '取消置顶' : '置顶'
+  pin.setAttribute('aria-label', pin.title)
+  const empty = !lines(n).length
+  $('editor').classList.toggle('empty', empty)
+  if (!editor.view.composing) editor.show(n.blocks, !!n.deleted, drawn === n.id)
+  drawn = n.id
+}
+function refresh(changes?: string[]) {
+  for (const el of document.querySelectorAll<HTMLElement>('.sync-state')) el.textContent = ws.status()
+  if (!changes?.length) return
+  if (active && changes.includes(active.id)) {
+    active = ws.notes.get(active.id)?.note
+    showEditor()
+  } else if (!active || (!ws.notes.has(active.id) && !editor.view.hasFocus())) {
+    const first = filtered()[0]
+    if (first) openNote(first, false)
+  }
+  clearTimeout(renderTimer)
+  renderTimer = window.setTimeout(drawList, 45)
+}
+function openNote(n?: Note, show = true) {
+  formats.hidden = true
+  active = n
+  if (n) localStorage.setItem('note', n.id)
+  $('page').scrollTop = 0
+  if (show && n) app.classList.add('editing')
+  showEditor()
+  drawList()
+}
+function selectScope(key: string) {
+  app.classList.remove('drawer', 'editing')
+  search.value = ''
+  scope = key
+  localStorage.setItem('scope', scope)
+  list.scrollTop = 0
+  openNote(filtered()[0] ?? (scope === 'trash' ? undefined : newNote(folder())), false)
+}
+function create() {
+  if (scope === 'trash') selectScope('all')
+  search.value = ''
+  list.scrollTop = 0
+  openNote(newNote(folder()))
+  editor.focus()
+}
+function mutate(values: Partial<Note>) {
+  if (active) ws.edit({ ...active, ...values }, true)
+}
+function changeDeletion(deleted: boolean) {
+  mutate({ deleted })
+  app.classList.remove('editing')
+  openNote(filtered()[0] ?? (scope === 'trash' ? undefined : newNote(folder())), false)
+}
+async function insert(file: File) {
+  if (!active || active.deleted) return
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || !file.size || file.size > 10485760) {
+    toast('请选择 10 MiB 以内的 PNG、JPEG 或 WebP 图片')
+    return
+  }
+  const note = active.id,
+    id = uuid()
+  try {
+    await ws.saveImage(id, file)
+    if (active?.id === note) editor.picture(id)
+  } catch {
+    toast('图片保存失败，请检查浏览器储存空间')
+  }
+}
+function modal(mode: string) {
+  const login = mode === 'settings',
+    moving = mode === 'move'
+  $('heading').textContent = login ? '同步设置' : moving ? '移动备忘录' : '新建文件夹'
+  $('error').textContent = ''
+  fields.replaceChildren()
+  const input = element('input')
+  input.autocomplete = 'off'
+  input.maxLength = login ? 512 : 80
+  input.required = !moving
+  input.type = login ? 'password' : 'text'
+  input.placeholder = login ? '输入个人同步密钥' : moving ? '或新建文件夹' : '文件夹名称'
+  let choice: HTMLSelectElement | undefined
+  if (login) {
+    fields.append(
+      element('p', location.origin),
+      element('p', '使用同一台服务器的密钥，关联此浏览器和其他设备。断开同步后本机保留备忘录。'),
+    )
+  }
+  if (moving) {
+    choice = element('select')
+    choice.setAttribute('aria-label', '目标文件夹')
+    for (const name of ['', ...folders()]) {
+      const option = element('option', name || '未分类')
+      option.value = name
+      choice.append(option)
+    }
+    choice.value = active?.folder || ''
+    fields.append(choice)
+  }
+  fields.append(input)
+  logout.hidden = !login || !ws.enabled
+  logout.onclick = async () => {
+    try {
+      await ws.logout()
+      dialog.close()
+    } catch {
+      $('error').textContent = '请联网后再断开同步。'
+    }
+  }
+  submit.textContent = login ? '连接同步' : moving ? '移动' : '新建'
+  $<HTMLFormElement>('form').onsubmit = async (e) => {
+    e.preventDefault()
+    const value = input.value.trim()
+    if (!moving && !value) return
+    try {
+      submit.disabled = true
+      if (login) {
+        await ws.login(value)
+        toast('已连接同步服务')
+      } else {
+        const name = value || choice?.value || ''
+        if (name) {
+          customFolders.add(name)
+          localStorage.setItem('folders', JSON.stringify([...customFolders]))
+        }
+        if (moving) {
+          mutate({ folder: name })
+          if (folder() && folder() !== name) selectScope(scope)
+        } else selectScope('f:' + name)
+        drawList()
+      }
+      dialog.close()
+    } catch {
+      $('error').textContent = '连接失败，请检查网络和同步密钥。'
+    } finally {
+      submit.disabled = false
+    }
+  }
+  dialog.onclose = () => {
+    input.value = ''
+  }
+  dialog.showModal()
+  input.focus()
+}
+function sidebar() {
+  if (matchMedia('(max-width: 970px)').matches) app.classList.toggle('drawer')
+  else {
+    app.classList.toggle('collapsed')
+    localStorage.setItem('collapsed', String(app.classList.contains('collapsed')))
+  }
+}
+function bindings() {
+  const actions: Record<string, () => void> = {
+    sidebar,
+    new: create,
+    addFolder: () => modal('folder'),
+    settings: () => modal('settings'),
+    close: () => dialog.close(),
+    move: () => modal('move'),
+    pin: () => mutate({ pinned: !active?.pinned }),
+    remove: () => changeDeletion(true),
+    restore: () => changeDeletion(false),
+    format: () => (formats.hidden = !formats.hidden),
+    image: () => file.click(),
+    back: () => {
+      app.classList.remove('editing')
+      ws.schedule(0)
+      editor.view.dom.blur()
+    },
+  }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-action],[data-format]')) {
+    const { action, format } = btn.dataset
+    if (format || action === 'format') btn.onmousedown = (e) => e.preventDefault()
+    btn.onclick = () => {
+      if (format) {
+        editor.apply(format)
+        formats.hidden = true
+      }
+      if (action) actions[action]()
+    }
+  }
+  $('scrim').onclick = () => app.classList.remove('drawer')
+  document.addEventListener('pointerdown', (e) => {
+    if (!(e.target as Element).closest('#formats,[data-action=format]')) formats.hidden = true
+  })
+  file.onchange = () => {
+    if (file.files?.[0]) void insert(file.files[0])
+    file.value = ''
+  }
+  search.oninput = drawList
+  search.onkeydown = (e) => {
+    if (e.key === 'Enter' && filtered()[0]) openNote(filtered()[0])
+  }
+  document.onkeydown = (e) => {
+    if (dialog.open || e.isComposing) return
+    if (e.key === 'Escape') {
+      formats.hidden = true
+      app.classList.remove('drawer')
+    }
+    if (e.metaKey || e.ctrlKey) {
+      if (e.key.toLowerCase() === 'n') {
+        e.preventDefault()
+        create()
+      }
+      if (e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        app.classList.remove('editing')
+        search.focus()
+      }
+    }
+  }
+}
+async function boot() {
+  const db = await openDB()
+  ws = new Workspace(db, refresh)
+  await ws.load()
+  editor = new Editor(
+    $('editor'),
+    (blocks) => {
+      if (active && !active.deleted) ws.edit({ ...active, blocks })
+    },
+    (isComposing) => ws.setComposing(isComposing),
+    (id) => ws.image(id),
+    (f) => void insert(f),
+  )
+  bindings()
+  $('gate').hidden = true
+  app.hidden = false
+  scope = localStorage.getItem('scope') || 'all'
+  app.classList.toggle('collapsed', localStorage.getItem('collapsed') === 'true')
+  const notes = filtered()
+  openNote(
+    notes.find((n) => n.id === localStorage.getItem('note')) ??
+      notes[0] ??
+      (scope === 'trash' ? undefined : newNote(folder())),
+    false,
+  )
+  if (active && !active.deleted && !mobile()) editor.focus()
+  refresh()
+  ws.start()
+  void navigator.storage?.persist?.().catch(() => false)
+}
+function fail(message: string) {
+  $('gate').hidden = false
+  $('gate').textContent = message
+}
+if (import.meta.env.PROD && 'serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js')
+if (navigator.locks) {
+  const waiting = window.setTimeout(() => fail('另一个标签页正在编辑备忘录。关闭它后，这里会自动打开。'), 500)
+  void navigator.locks
+    .request('jotfinch-editor', async () => {
+      clearTimeout(waiting)
+      await boot()
+      await new Promise<void>((resolve) => addEventListener('pagehide', () => resolve(), { once: true }))
+    })
+    .catch(() => fail('暂时无法打开本机资料，请允许浏览器使用本地储存并重试。'))
+  addEventListener('pageshow', (e) => {
+    if (e.persisted) location.reload()
+  })
+} else void boot().catch(() => fail('请在 HTTPS 或本地主机中打开备忘录，并启用浏览器储存。'))

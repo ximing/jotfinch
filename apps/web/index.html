@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f4f5f6" />
+    <title>Jotfinch · 备忘录</title>
+    <link rel="icon" href="/finch.svg" />
+    <link rel="manifest" href="/site.webmanifest" />
+  </head>
+  <body>
+    <div id="gate" hidden role="status"></div>
+    <main id="app" hidden>
+      <div id="scrim"></div>
+      <aside id="sidebar">
+        <div class="brand">
+          <img src="/finch.svg" alt="" />Jotfinch<button
+            data-icon="sidebar"
+            data-action="sidebar"
+            title="收起边栏"
+          ></button>
+        </div>
+        <nav id="inbox" aria-label="备忘录分类"></nav>
+        <div class="folder-head">
+          文件夹<button data-icon="newFolder" data-action="addFolder" title="新建文件夹"></button>
+        </div>
+        <nav id="folders" aria-label="文件夹"></nav>
+        <div id="bottom">
+          <button data-action="settings" id="settings" title="同步设置"><i data-icon="gear"></i>设置</button>
+          <button data-action="settings" class="sync-state" title="同步状态"></button>
+        </div>
+      </aside>
+      <section id="library" aria-label="备忘录列表">
+        <div class="bar">
+          <button class="reveal" data-icon="sidebar" data-action="sidebar" title="展开边栏"></button>
+          <h1 id="section"></h1>
+          <button data-icon="compose" data-action="new" title="新建备忘录 (⌘N)"></button>
+        </div>
+        <label class="search"
+          ><i data-icon="search"></i
+          ><input id="search" type="search" placeholder="搜索备忘录" autocomplete="off"
+        /></label>
+        <div id="list"></div>
+        <div class="list-footer">
+          <span id="count"></span><button class="sync-state" data-action="settings"></button>
+        </div>
+      </section>
+      <article id="note">
+        <header>
+          <button id="back" data-icon="back" data-action="back" title="返回列表"></button>
+          <div id="writing-tools">
+            <button data-action="format" title="文本样式" class="aa">Aa</button>
+            <button data-format="check" data-icon="check" title="清单"></button>
+            <button data-action="image" data-icon="image" title="插入图片"></button>
+            <span class="sep"></span>
+            <button data-format="undo" data-icon="undo" title="撤销"></button>
+            <button data-format="redo" data-icon="redo" title="重做"></button>
+          </div>
+          <div id="note-tools">
+            <button data-action="pin" data-icon="pin" title="置顶"></button>
+            <button data-action="move" data-icon="folder" title="移动到文件夹"></button>
+            <button data-action="remove" data-icon="trash" title="移到最近删除"></button>
+          </div>
+          <button data-action="restore" id="restore" hidden>恢复备忘录</button>
+          <button class="small-compose" data-action="new" data-icon="compose" title="新建备忘录"></button>
+        </header>
+        <div id="formats" hidden>
+          <div class="group styles">
+            <button data-format="title">标题</button><button data-format="heading">小标题</button
+            ><button data-format="text">正文</button>
+          </div>
+          <div class="group">
+            <button data-format="bold" title="加粗 (⌘B)"><strong>B</strong></button>
+            <i class="sep"></i>
+            <button data-format="s" title="小号字">A</button
+            ><button data-format="m" title="标准字号">A</button
+            ><button data-format="l" title="大号字">A</button>
+          </div>
+          <div class="group">
+            <button data-format="bullet" data-icon="bullet" title="无序列表"></button>
+            <button data-format="ordered" data-icon="ordered" title="有序列表"></button>
+            <button data-format="check" data-icon="check" title="清单"></button>
+          </div>
+        </div>
+        <div id="page">
+          <div id="paper">
+            <div class="date"><span id="date"></span><span id="breadcrumb"></span></div>
+            <div id="editor"></div>
+          </div>
+        </div>
+        <div id="blank" hidden></div>
+        <input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden />
+      </article>
+    </main>
+    <dialog id="dialog">
+      <form id="form">
+        <div class="dialog-heading">
+          <h2 id="heading"></h2>
+          <button type="button" data-action="close" data-icon="x" title="关闭"></button>
+        </div>
+        <div id="fields"></div>
+        <p id="error" role="alert"></p>
+        <div class="actions">
+          <button type="button" id="logout">断开同步</button><button type="submit" id="submit">确定</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="notice" role="status" hidden></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

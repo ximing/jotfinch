@@ -1,0 +1,26 @@
+{
+  "name": "@jotfinch/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node scripts/cache.mjs",
+    "test": "node --import tsx --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "prosemirror-model": "1.25.11",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-view": "1.42.3",
+    "prosemirror-commands": "1.7.2",
+    "prosemirror-history": "1.5.0",
+    "prosemirror-keymap": "1.2.3"
+  },
+  "devDependencies": {
+    "vite": "6.4.3",
+    "tsx": "4.23.13",
+    "@types/node": "22.20.5",
+    "typescript": "7.0.2"
+  }
+}
