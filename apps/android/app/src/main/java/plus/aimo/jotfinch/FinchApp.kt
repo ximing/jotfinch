@@ -24,9 +24,16 @@ class FinchApp : Application() {
     lateinit var dao: NotesDao
     val disk = Executors.newSingleThreadExecutor()
     private val net = Executors.newSingleThreadScheduledExecutor()
+    private val events = Executors.newSingleThreadExecutor()
     private val pictures = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val schedule = Runnable { net.execute { sync() } }
+    private val reconnect = Runnable { startEvents() }
+    @Volatile private var eventId = 0
+    @Volatile private var stream: java.net.HttpURLConnection? = null
+    @Volatile private var live = false
+    @Volatile private var requestId = 0
+    private var retryStream = 1500L
     @Volatile private var epoch = 0
     @Volatile private var visible = false
     @Volatile private var nextMedia = 0L
@@ -41,12 +48,13 @@ class FinchApp : Application() {
     override fun onCreate() {
         super.onCreate()
         settings = Settings(this)
-        dao = Room.databaseBuilder(this, FinchDatabase::class.java, "notes.db").build().notes()
+        dao = Room.databaseBuilder(this, FinchDatabase::class.java, "notes.db")
+            .addMigrations(FinchDatabase.addBlockedFlag).build().notes()
         status = localStatus()
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
             object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    main.post { if (visible) trigger() }
+                    main.post { if (visible) { trigger(); restartEvents() } }
                 }
             })
     }
@@ -74,12 +82,14 @@ class FinchApp : Application() {
         observer = listener
         visible = true
         trigger()
+        restartEvents()
     }
 
     fun background(listener: Observer) {
         if (observer != listener) return
         observer = null
         visible = false
+        stopEvents()
         main.removeCallbacks(schedule)
         if (settings.active) net.execute { sync() }
     }
@@ -89,6 +99,58 @@ class FinchApp : Application() {
         nextMedia = 0
         workRequested = false
         trigger()
+        restartEvents()
+    }
+
+    private fun stopEvents() {
+        eventId++
+        main.removeCallbacks(reconnect)
+        live = false
+        val active = stream
+        stream = null
+        if (active != null) pictures.execute { active.disconnect() }
+    }
+
+    private fun restartEvents() {
+        stopEvents()
+        retryStream = 1500L
+        startEvents()
+    }
+
+    private fun startEvents() {
+        if (!visible || !settings.active) return
+        val id = ++eventId
+        events.execute {
+            try {
+                settings.read().events({ connection ->
+                    if (eventId == id) stream = connection
+                    eventId == id
+                }) { cursor ->
+                    if (eventId != id) return@events false
+                    val behind = cursor > (dao.cursor() ?: 0L)
+                    main.post {
+                        if (eventId == id) {
+                            retryStream = 1500L
+                            live = true
+                            if (behind) trigger()
+                        }
+                    }
+                    true
+                }
+            } catch (_: Exception) {
+                // Pulling remains available if an intermediary drops the event stream.
+            } finally {
+                main.post {
+                    if (eventId == id && visible && settings.active) {
+                        if (live) trigger()
+                        live = false
+                        stream = null
+                        main.postDelayed(reconnect, retryStream + (0..500).random())
+                        retryStream = minOf(retryStream * 2, 60000L)
+                    }
+                }
+            }
+        }
     }
 
     private fun display(value: String) {
@@ -97,6 +159,7 @@ class FinchApp : Application() {
     }
 
     fun trigger(debounce: Boolean = false) {
+        requestId++
         main.removeCallbacks(schedule)
         if (!settings.active) {
             display(localStatus())
@@ -141,11 +204,12 @@ class FinchApp : Application() {
         }
     }
 
-    // Foreground polling and WorkManager share a single ordered writer. Acknowledgements never move the pull cursor.
+    // Foreground requests and WorkManager share a single ordered writer. Acknowledgements never move the pull cursor.
     @Synchronized
     fun sync(worker: Boolean = false): Boolean {
         if (!settings.active) return true
         val job = epoch
+        val request = requestId
         val copies = mutableMapOf<String,String>()
         var changed = false
         var ok = false
@@ -156,7 +220,14 @@ class FinchApp : Application() {
             for (id in dao.dirty()) {
                 if (job != epoch || !settings.active) return true
                 val payload = dao.prepare(id) ?: continue
-                val (code, result) = connection.api("notes", payload, true)
+                val (code, result) = try {
+                    connection.api("notes", payload, true)
+                } catch (error: ServiceFailure) {
+                    if (error.code !in setOf(400, 413, 422)) throw error
+                    dao.reject(id, payload)
+                    changed = true
+                    continue
+                }
                 settings.bind(connection.root)
                 if (job != epoch) return true
                 val fork = dao.ack(id, payload, Note.parse(result.getJSONObject("note")), code == 409)
@@ -186,10 +257,15 @@ class FinchApp : Application() {
             backoff = 0
             message = when {
                 dirty -> "已存本机 · 待同步"
+                dao.hasBlocked() -> "部分仅存本机 · 修改后重试"
                 hasMedia -> "图片待同步"
                 else -> "已同步"
             }
-            if (dirty) delay = 400
+            delay = when {
+                dirty -> 400
+                hasMedia || !live -> 1500
+                else -> 60000
+            }
         } catch (error: Exception) {
             backoff = if (backoff == 0L) 2000 else minOf(60000, backoff * 2)
             delay = backoff + (0..500).random()
@@ -205,8 +281,9 @@ class FinchApp : Application() {
             main.post {
                 if (job == epoch && settings.active) {
                     if (worker) workRequested = false
-                    firstChange = 0
-                    if (!main.hasCallbacksCompat(schedule)) {
+                    if (requestId == request) {
+                        main.removeCallbacks(schedule)
+                        firstChange = 0
                         display(message)
                         if (visible) main.postDelayed(schedule, delay)
                     }
@@ -218,11 +295,7 @@ class FinchApp : Application() {
     }
 }
 
-private fun Handler.hasCallbacksCompat(action: Runnable) =
-    android.os.Build.VERSION.SDK_INT >= 29 && hasCallbacks(action)
-
 class UploadWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result =
         if ((applicationContext as FinchApp).sync(worker = true)) Result.success() else Result.retry()
 }
-

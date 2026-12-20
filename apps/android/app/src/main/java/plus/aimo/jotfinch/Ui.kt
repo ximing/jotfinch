@@ -93,4 +93,3 @@ fun Context.icon(glyph:Glyph,description:String,tint:Int=ink,size:Int=23,action:
         tooltipText=description
         setOnClickListener(action)
     }
-

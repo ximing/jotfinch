@@ -41,6 +41,7 @@ class NoteEditor(context: Context, private val app: FinchApp) : EditText(context
     private fun dp(n: Int) = (density * n).toInt()
     private val amber = context.getColor(R.color.amber)
     private val brush = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val tick = Path()
     private val cache = LruCache<String,Bitmap>(5)
     private val loading = mutableSetOf<String>()
     private var drawing = false
@@ -251,7 +252,8 @@ class NoteEditor(context: Context, private val app: FinchApp) : EditText(context
                         brush.color = Color.WHITE
                         brush.style = Paint.Style.STROKE
                         brush.strokeCap = Paint.Cap.ROUND
-                        canvas.drawPath(Path().apply {
+                        canvas.drawPath(tick.apply {
+                            reset()
                             moveTo(cx-dp(5),y);lineTo(cx-dp(1),y+dp(4));lineTo(cx+dp(5),y-dp(4))
                         },brush)
                     }
@@ -265,8 +267,9 @@ class NoteEditor(context: Context, private val app: FinchApp) : EditText(context
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.action == MotionEvent.ACTION_DOWN) {
             val p = blocks.point(getOffsetForPosition(event.x,event.y))
-            tapRow = if ((blocks[p.row].type == "check" && event.x < paddingLeft+dp(33)) ||
-                blocks[p.row].type == "image") p.row else -1
+            val inside = event.y + scrollY - totalPaddingTop in 0f..layout.height.toFloat()
+            tapRow = if (inside && ((blocks[p.row].type == "check" && event.x < paddingLeft+dp(33)) ||
+                blocks[p.row].type == "image")) p.row else -1
             startY = event.y
         }
         if (tapRow in blocks.indices && event.action == MotionEvent.ACTION_UP && kotlin.math.abs(event.y-startY) < dp(12)) {
@@ -297,4 +300,3 @@ class NoteEditor(context: Context, private val app: FinchApp) : EditText(context
         return super.onKeyShortcut(keyCode, event)
     }
 }
-

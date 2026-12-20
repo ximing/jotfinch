@@ -463,4 +463,3 @@ class MainActivity : Activity(), Observer {
 
 fun date(value:Long,full:Boolean=false):String = SimpleDateFormat(if(full) "M月d日  HH:mm"
     else if(DateUtils.isToday(value)) "HH:mm" else "M月d日",Locale.CHINA).format(Date(value))
-

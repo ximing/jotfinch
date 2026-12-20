@@ -119,6 +119,30 @@ class DeviceTests : Instrumentation() {
         }
     }
 
+    private fun rejection() {
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(targetContext, FinchDatabase::class.java).build()
+        try {
+            val dao=db.notes()
+            val first=Note()
+            val second=Note()
+            dao.save(first,first)
+            dao.save(second,second)
+            val payload=requireNotNull(dao.prepare(first.id))
+            dao.reject(first.id,payload)
+            val preserved=requireNotNull(dao.get(first.id))
+            check(preserved.blocked && preserved.pending && preserved.flight==null)
+            check(Note.read(preserved.body) == first && dao.dirty()==listOf(second.id))
+            dao.save(first,first.copy(folder="修正"))
+            check(!dao.hasBlocked() && first.id in dao.dirty())
+            val next=requireNotNull(dao.prepare(first.id))
+            check(payload!=next)
+            val edit=first.copy(folder="修正")
+            dao.save(edit,edit.copy(folder="修正 2"))
+            dao.reject(first.id,next)
+            check(!dao.hasBlocked() && first.id in dao.dirty())
+        } finally { db.close() }
+    }
+
     private fun linked(mode:String) {
         val endpoint=requireNotNull(options.getString("server"))
         require(endpoint.startsWith("http://127.0.0.1:"))
@@ -129,6 +153,24 @@ class DeviceTests : Instrumentation() {
             app.settings.update(endpoint,value,false)
         }
         check(app.settings.root==endpoint && app.settings.configured)
+        if (mode == "unbind") {
+            app.settings.update(endpoint,"",true,true)
+            app.getSharedPreferences("sync",0).edit().remove("root").remove("bound").commit()
+            check(!app.settings.configured && !app.settings.bound)
+            return
+        }
+        if (mode == "events") {
+            launch()
+            until("connection not ready") { app.status=="已同步" }
+            SystemClock.sleep(2400)
+            val probe=Note(blocks=listOf(Block(type="title",runs=listOf(Run("移动端更新测试")))))
+            val connection=app.settings.read()
+            val start=SystemClock.elapsedRealtime()
+            connection.api("notes",Record.make(probe,null).freeze())
+            until("incoming change not seen") { app.dao.get(probe.id)!=null }
+            sendStatus(1,Bundle().apply { putLong("observedMs",SystemClock.elapsedRealtime()-start) })
+            return
+        }
         val title=requireNotNull(options.getString("title"))
         val item=requireNotNull(options.getString("item"))
         launch()
@@ -180,6 +222,7 @@ class DeviceTests : Instrumentation() {
             waitForIdleSync()
             app=targetContext.applicationContext as FinchApp
             val mode=options.getString("mode") ?: "smoke"
+            rejection()
             if(mode=="smoke") smoke() else linked(mode)
             result.putString("result","passed")
             finish(Activity.RESULT_OK,result)

@@ -16,7 +16,8 @@ data class Record(
     val updatedAt: Long,
     val title: String,
     val preview: String,
-    val words: String
+    val words: String,
+    @ColumnInfo(defaultValue = "0") val blocked: Boolean = false
 ) {
     companion object {
         fun make(note: Note, base: String?, pending: Boolean = true, flight: String? = null): Record {
@@ -36,7 +37,7 @@ data class Media(@PrimaryKey val id: String, val mime: String, val upload: Boole
 @Entity(tableName = "watermark")
 data class Watermark(@PrimaryKey val id: Int = 1, val seq: Long)
 data class Preview(val id: String, val title: String, val preview: String, val folder: String,
-    val updatedAt: Long, val pinned: Boolean, val pending: Boolean)
+    val updatedAt: Long, val pinned: Boolean, val pending: Boolean, val blocked: Boolean)
 
 @Dao
 abstract class NotesDao {
@@ -44,13 +45,24 @@ abstract class NotesDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) abstract fun put(record: Record)
     @Query("SELECT DISTINCT folder FROM notes WHERE deleted = 0 AND folder != '' ORDER BY folder")
     abstract fun folders(): List<String>
-    @Query("""SELECT id, title, preview, folder, updatedAt, pinned, pending FROM notes
+    @Query("""SELECT id, title, preview, folder, updatedAt, pinned, pending, blocked FROM notes
         WHERE deleted=:trash AND (:groupName IS NULL OR folder=:groupName)
         AND (instr(lower(words),lower(:query))>0 OR instr(lower(folder),lower(:query))>0)
         ORDER BY pinned DESC, updatedAt DESC, id""")
     abstract fun list(trash: Boolean, groupName: String?, query: String): List<Preview>
-    @Query("SELECT id FROM notes WHERE pending=1 ORDER BY updatedAt LIMIT 100")
+    @Query("SELECT id FROM notes WHERE pending=1 AND blocked=0 ORDER BY updatedAt LIMIT 100")
     abstract fun dirty(): List<String>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM notes WHERE blocked=1)")
+    abstract fun hasBlocked(): Boolean
+
+    @Transaction
+    open fun reject(id: String, payload: String) {
+        val row = get(id)?.takeIf { it.flight == payload } ?: return
+        // Only pause this exact draft. A newer edit is already eligible for a fresh operation.
+        val wasEdited = Note.parse(JSONObject(payload).getJSONObject("note")) != Note.read(row.body)
+        put(row.copy(flight = null, blocked = !wasEdited))
+    }
 
     @Query("SELECT seq FROM watermark WHERE id=1") abstract fun cursor(): Long?
     @Insert(onConflict = OnConflictStrategy.REPLACE) abstract fun mark(value: Watermark)
@@ -76,7 +88,7 @@ abstract class NotesDao {
 
     @Transaction
     open fun prepare(id: String): String? {
-        val row = get(id)?.takeIf { it.pending } ?: return null
+        val row = get(id)?.takeIf { it.pending && !it.blocked } ?: return null
         val payload = row.freeze()
         if (row.flight == null) put(row.copy(flight = payload))
         return payload
@@ -120,6 +132,14 @@ abstract class NotesDao {
     }
 }
 
-@Database(entities = [Record::class, Media::class, Watermark::class], version = 1, exportSchema = false)
-abstract class FinchDatabase : RoomDatabase() { abstract fun notes(): NotesDao }
-
+@Database(entities = [Record::class, Media::class, Watermark::class], version = 2, exportSchema = false)
+abstract class FinchDatabase : RoomDatabase() {
+    abstract fun notes(): NotesDao
+    companion object {
+        val addBlockedFlag = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE notes ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+    }
+}

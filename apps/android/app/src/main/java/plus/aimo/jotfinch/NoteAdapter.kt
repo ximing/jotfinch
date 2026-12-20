@@ -46,7 +46,8 @@ class NoteAdapter(private val ctx:Context, private val actions:(String)->Unit, p
         row.section.text=if(n.pinned) "置顶" else "最近编辑"
         row.pin.visibility=if(n.pinned) View.VISIBLE else View.GONE
         row.title.text=n.title
-        row.subtitle.text=listOf(n.folder,n.preview).filter { it.isNotEmpty() }.joinToString("   ·   ").ifBlank { "暂无正文" }
+        row.subtitle.setTextColor(if(n.blocked) ctx.accent else ctx.dim)
+        row.subtitle.text=if(n.blocked) "仅存本机，内容超限或不支持，修改后重试" else listOf(n.folder,n.preview).filter { it.isNotEmpty() }.joinToString("   ·   ").ifBlank { "暂无正文" }
         row.date.text=date(n.updatedAt)
         row.box.setOnClickListener { open(n.id) }
         row.box.setOnLongClickListener { actions(n.id);true }

@@ -56,6 +56,29 @@ class Connection(val root: String, private val key: String) {
         }
     }
 
+    fun events(connect: (HttpURLConnection) -> Boolean, receive: (Long) -> Boolean) {
+        val http = open(root + "/api/events")
+        try {
+            http.readTimeout = 45000
+            http.setRequestProperty("Authorization", "Bearer " + key)
+            http.setRequestProperty("Accept","text/event-stream")
+            http.setRequestProperty("Accept-Encoding","identity")
+            if (!connect(http)) return
+            if (http.responseCode != 200) throw ServiceFailure(http.responseCode)
+            http.inputStream.bufferedReader().use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.startsWith("data:")) {
+                        val cursor = JSONObject(line.removePrefix("data:").trim()).getLong("cursor")
+                        if (!receive(cursor)) break
+                    }
+                }
+            }
+        } finally {
+            http.disconnect()
+        }
+    }
+
     fun transfer(media: Media, file: File) {
         if (!media.upload && file.exists()) return
         val signed = if (media.upload) {
@@ -87,4 +110,3 @@ class Connection(val root: String, private val key: String) {
         }
     }
 }
-

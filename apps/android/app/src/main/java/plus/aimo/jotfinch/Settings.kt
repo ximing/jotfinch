@@ -65,4 +65,3 @@ class Settings(context: Context) {
         check(edit.commit())
     }
 }
-
