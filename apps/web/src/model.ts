@@ -12,7 +12,7 @@ export type Note = {
   blocks: Block[]
 }
 export type Request = { opId: string; note: Note; base?: Note }
-export type Row = { note: Note; base?: Note; dirty: boolean; pending?: Request }
+export type Row = { note: Note; base?: Note; dirty: boolean; pending?: Request; rejected?: number }
 export const uuid = () => crypto.randomUUID()
 export function line(type: Kind = 'text', text = ''): Block {
   return { id: uuid(), type, checked: false, runs: text ? [{ text, bold: false, size: 'm' }] : [] }

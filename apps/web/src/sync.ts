@@ -1,5 +1,5 @@
 import type { Note, Row } from './model'
-import { accept, freeze, lines, ready } from './model'
+import { accept, contents, freeze, lines, ready } from './model'
 import type { Store } from './db'
 
 class Problem extends Error {
@@ -34,7 +34,6 @@ export class Workspace {
   private pendingImages = false
   private disconnected = false
   private needsLogin = false
-  private blocked = false
   private composing = false
   constructor(
     readonly db: Store,
@@ -100,7 +99,8 @@ export class Workspace {
     if (!this.enabled) return '已存本机'
     if (this.needsLogin) return '请重新登录'
     if (!navigator.onLine || this.disconnected) return '离线 · 已存本机'
-    if (this.blocked) return '同步异常 · 已存本机'
+    const blocked = [...this.notes.values()].find((row) => row.rejected)
+    if (blocked) return blocked.rejected === 413 ? '笔记过大 · 已存本机' : '同步异常 · 已存本机'
     if ([...this.notes.values()].some((row) => row.dirty)) return this.busy ? '正在同步' : '本机已存 · 待同步'
     if (this.pendingImages) return '图片待上传'
     return '已同步'
@@ -112,7 +112,7 @@ export class Workspace {
   edit(note: Note, now = false) {
     const row = this.notes.get(note.id)
     if (!row && !lines(note).length) return
-    this.persist([{ ...row, note: { ...note, updatedAt: Date.now() }, dirty: true }])
+    this.persist([{ ...row, note: { ...note, updatedAt: Date.now() }, dirty: true, rejected: undefined }])
       .then(() => {
         if (!this.dirtySince) this.dirtySince = Date.now()
         this.schedule(now ? 0 : Math.min(400, Math.max(0, this.dirtySince + 2000 - Date.now())))
@@ -154,10 +154,9 @@ export class Workspace {
     this.update()
     let delay = 0
     try {
-      this.blocked = false
       for (const id of [...this.notes.keys()]) {
         const local = this.notes.get(id)!
-        if (!local.dirty || !this.enabled || this.composing) continue
+        if (!local.dirty || local.rejected || !this.enabled || this.composing) continue
         const pending = freeze(local)
         if (!local.pending) await this.persist([{ ...local, pending }])
         let response
@@ -165,7 +164,12 @@ export class Workspace {
           response = await api<{ note: Note; error?: string }>('notes', pending)
         } catch (e) {
           if (e instanceof Problem && [400, 413, 422].includes(e.status)) {
-            this.blocked = true
+            // A definitive rejection never reached storage. Network failures keep the
+            // frozen operation instead, since the server may already have accepted it.
+            const current = this.notes.get(id)!
+            const edited = contents(current.note) !== contents(pending.note)
+            await this.persist([{ ...current, pending: undefined, rejected: edited ? undefined : e.status }])
+            if (edited) this.again = true
             continue
           }
           throw e
