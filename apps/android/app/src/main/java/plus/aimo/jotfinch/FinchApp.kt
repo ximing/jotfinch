@@ -47,6 +47,10 @@ class FinchApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        check(android.os.Process.is64Bit() && android.os.Build.SUPPORTED_64_BIT_ABIS.firstOrNull() == "arm64-v8a") {
+            "Jotfinch requires an ARM64 Android runtime"
+        }
+        System.loadLibrary("jotfinch_arch")
         settings = Settings(this)
         dao = Room.databaseBuilder(this, FinchDatabase::class.java, "notes.db")
             .addMigrations(FinchDatabase.addBlockedFlag).build().notes()
