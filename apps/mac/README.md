@@ -7,7 +7,9 @@ macOS 14 或更高版本，Intel 与 Apple Silicon。应用通过系统 AppKit�
 - ⌘N 新建，第一段默认为标题。⌘F 搜索本机内容。选中文字按 ⌘B 加粗。⌘⇧L 切换核对清单，点左侧圆圈勾选。
 - 点击 Aa 调整段落、列表或字号。图片按钮支持 JPEG、PNG 和 WebP，单张不超过 10 MiB。图片和文字可独立补传。
 - 双击列表项目可单独打开。⌘⇧D 或重叠方框按钮可以把一篇笔记贴到桌面。拖动便签顶部可移动，点叉号只取消桌面显示。便签可直接编辑和勾选，关闭主窗口会保留便签，退出应用后下次启动恢复。
-- 点击左下角齿轮或 ⌘, 配置个人服务地址与密钥。使用 HTTPS，本机调试也可以走 localhost。首次连接会上传已有本机内容。一个本机资料库用于同一个人的一个服务，首次连接验证通过后绑定地址。断开同步保留本地数据。同步密钥保存在登录钥匙串。
+- 点击左下角“统一登录”或按 ⌘,，默认在系统浏览器中登录 [Jotfinch](https://jotfinch.aimo.plus)。登录后，点账号名称可以切换账号或退出。服务地址支持 HTTPS 和本机回环调试地址。
+- 旧版本和未登录时的内容始终留在本机空间，不会自动上传。登录后为每个服务及账号建立独立资料库，退出回到本机空间。重新登录原账号后恢复该账号的离线修改、图片和桌面便签。账号之间不共享发送队列。
+- 原生认证使用 PKCE，应用只保存服务端签发的可撤销会话令牌，令牌放在登录钥匙串。离线退出会断开本机连接，若无法访问服务器，远端会话可能保持有效直至过期。
 - 本地文件在 ~/Library/Application Support/Jotfinch，包含 SQLite 和图片缓存。数据库与图片未单独加密，请保护好 macOS 账号。
 
 ## 开发与验证
@@ -17,13 +19,15 @@ macOS 14 或更高版本，Intel 与 Apple Silicon。应用通过系统 AppKit�
 ~~~sh
 swift test
 swift run
-VERSION=0.1.0 BUILD_NUMBER=1 ./scripts/build-dmg.sh arm64
-VERSION=0.1.0 BUILD_NUMBER=1 ./scripts/build-dmg.sh x86_64
+VERSION=0.2.0 BUILD_NUMBER=1 ./scripts/build-dmg.sh arm64
+VERSION=0.2.0 BUILD_NUMBER=1 ./scripts/build-dmg.sh x86_64
 ~~~
 
-安装包在 dist 下。当前脚本生成本地 ad hoc 签名，未做 Developer ID 签名及 Apple 公证。
+本地开发脚本生成 dist 下的临时签名开发包。正式安装包使用 Jotfinch 固定自签证书，未做 Developer ID 签名或 Apple 公证。首次打开、升级或访问钥匙串时，系统仍可能要求授权。正式代码签名证书的 SHA-256 指纹为 `c3aa0f3a354286f00aab33b9509b88f92ceb01f430cfd9fdda9f4c414ddddf1a`。
 
-可选联调用例通过环境读取测试服务根地址 JF_TEST_SERVER 和临时密钥文件路径 JF_TEST_KEY_FILE。仅在独立测试实例使用。以下操作共享一份“周末购物清单”，可设置 JF_TEST_TITLE 隔离其他测试。create 建立基线，check 勾选鸡蛋，add 追加咖啡，verify 校验勾选、加粗牛奶与单项咖啡。其他端也可以参与其中的读写。
+发布工作流在每个架构上分别编译代码，将二进制、图标与 Info.plist 传给独立的签名作业。签名作业只在来自主分支的版本标签触发，验证签名工具摘要、包身份、版本、架构及证书指纹。签名结束后恢复原钥匙串搜索列表并移除临时钥匙串。修改 scripts/sign.py 时需同步更新工作流中的工具摘要。
+
+可选联调用例面向单用户测试实例，通过环境读取测试服务根地址 JF_TEST_SERVER 和临时密钥文件路径 JF_TEST_KEY_FILE。仅在独立测试实例使用。以下操作共享一份“周末购物清单”，可设置 JF_TEST_TITLE 隔离其他测试。create 建立基线，check 勾选鸡蛋，add 追加咖啡，verify 校验勾选、加粗牛奶与单项咖啡。其他端也可以参与其中的读写。
 
 ~~~sh
 JF_TEST_ACTION=create swift test --filter IntegrationTests

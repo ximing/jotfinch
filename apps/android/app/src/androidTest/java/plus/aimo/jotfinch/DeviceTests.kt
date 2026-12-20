@@ -111,7 +111,7 @@ class DeviceTests : Instrumentation() {
             e.toggle(1)
         }
         click("完成")
-        until("write missing") { app.dao.list(false,null,title).isNotEmpty() }
+        until("write missing") { app.space.dao.list(false,null,title).isNotEmpty() }
         val note=open(title)
         ui {
             check(note.blocks[1].checked)
@@ -143,75 +143,124 @@ class DeviceTests : Instrumentation() {
         } finally { db.close() }
     }
 
+    private fun callback(uri: String) {
+        val intent=android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(uri))
+        ui { callActivityOnNewIntent(main,intent) }
+    }
+
+    /** The host may automate an isolated external browser without exposing test credentials to the APK. */
     private fun linked(mode:String) {
         val endpoint=requireNotNull(options.getString("server"))
-        require(endpoint.startsWith("http://127.0.0.1:"))
-        val input=File(data,"test-input")
-        if(input.exists()) {
-            val value=input.readText().trim()
-            check(input.delete())
-            app.settings.update(endpoint,value,false)
-        }
-        check(app.settings.root==endpoint && app.settings.configured)
-        if (mode == "unbind") {
-            app.settings.update(endpoint,"",true,true)
-            app.getSharedPreferences("sync",0).edit().remove("root").remove("bound").commit()
-            check(!app.settings.configured && !app.settings.bound)
-            return
-        }
-        if (mode == "events") {
-            launch()
-            until("connection not ready") { app.status=="已同步" }
-            SystemClock.sleep(2400)
-            val probe=Note(blocks=listOf(Block(type="title",runs=listOf(Run("移动端更新测试")))))
-            val connection=app.settings.read()
-            val start=SystemClock.elapsedRealtime()
-            connection.api("notes",Record.make(probe,null).freeze())
-            until("incoming change not seen") { app.dao.get(probe.id)!=null }
-            sendStatus(1,Bundle().apply { putLong("observedMs",SystemClock.elapsedRealtime()-start) })
-            return
-        }
-        val title=requireNotNull(options.getString("title"))
-        val item=requireNotNull(options.getString("item"))
+        require(endpoint.startsWith("http://localhost:") || endpoint.startsWith("http://127.0.0.1:"))
         launch()
-        until("test note was not downloaded") { app.dao.list(false,null,title).isNotEmpty() }
-        val id=app.dao.list(false,null,title).first { it.title==title }.id
-        capture("library")
-        val editor=open(title)
-        if(mode=="offline") {
-            ui {
-                app.settings.update(endpoint,"",true)
-                app.resetConnection()
-                check(editor.blocks.last().type=="check")
-                check(editor.blocks.last().runs.any { it.bold })
-                editor.setSelection(editor.length())
-                editor.text.append("\n")
-                editor.text.append(item)
+        when (mode) {
+            "prepare" -> {
+                check(app.space.account == null || app.space.account?.root == endpoint)
+                ui {
+                    if (app.space.account!=null) app.signOut()
+                    File(data,"login-url").writeText(app.loginUrl(endpoint,true))
+                }
             }
-            until("pending write missing") {
-                val record=app.dao.get(id)!!
-                record.pending && Note.read(record.body).blocks.last().plain==item
+            "exchange" -> {
+                val file=File(data,"login-return")
+                val url=file.readText().trim()
+                check(file.delete())
+                callback(url)
+                until("account not connected") { app.space.account?.root==endpoint && app.status=="已同步" }
+                val prefix=options.getString("prefix") ?: "Android"
+                val marker=options.getString("write")
+                val denied=options.getString("deny")
+                if (denied!=null) check(app.space.dao.list(false,null,prefix+denied).isEmpty())
+                if (marker!=null) {
+                    click("新建备忘录")
+                    ui {
+                        views().filterIsInstance<NoteEditor>().first().text.append(prefix+marker)
+                    }
+                    click("完成")
+                    until("write not confirmed") {
+                        app.space.dao.list(false,null,prefix+marker).any { !it.pending }
+                    }
+                }
+                val required=options.getString("require")
+                if (required!=null) check(app.space.dao.list(false,null,prefix+required).isNotEmpty())
             }
-            capture("offline")
-            click("完成")
-            until("local search failed") { app.dao.list(false,null,item).any { it.id==id } }
-        } else if(mode=="resume") {
-            ui {
-                check(app.settings.paused && editor.blocks.count { it.plain==item }==1)
-                check(editor.blocks.last().type=="check")
-                app.settings.update(endpoint,"",false)
-                app.resetConnection()
+            "signout" -> {
+                check(app.space.account?.root==endpoint)
+                ui { app.signOut() }
+                check(!app.settings.configured && app.space.account==null)
             }
-            until("ack missing") { app.dao.get(id)?.pending==false }
-            until("remote edit missing") {
-                val note=Note.read(app.dao.get(id)!!.body)
-                note.blocks.any { it.checked } && note.blocks.any { it.runs.any { r->r.bold } } &&
-                    note.blocks.count { it.plain==item }==1
+        }
+    }
+
+    private fun accounts() {
+        check(!app.settings.configured) { "Run on a signed-out debug installation" }
+        launch()
+        val previous=app.space.dao.list(false,null,"").map { it.id }
+        val img=uid()
+        AccountEndpoint().use { service ->
+            fun login(person:String) {
+                var start=""
+                ui { start=app.loginUrl(service.root,true) }
+                val address=service.issue(start,person)
+                callback(address)
+                until("authenticated workspace") {
+                    app.space.account?.id==person && app.space.verified && app.status=="已同步"
+                }
+                check(app.settings.consume(address)==null)
+                check(app.space.dao.list(false,null,"").none { it.id in previous })
             }
-            capture("online")
-        } else if(mode=="restart") {
-            ui { check(app.settings.paused && editor.blocks.count { it.plain==item }==1) }
-            capture("reopened")
+            try {
+                login("a")
+                ui { app.pause(true) }
+                val a=app.space
+                val first="甲的离线笔记"
+                click("新建备忘录")
+                ui { views().filterIsInstance<NoteEditor>().first().text.append(first) }
+                until("offline edit") { a.dao.dirty().size==1 }
+                val id=a.dao.dirty().single()
+                val pixels=Bitmap.createBitmap(4,4,Bitmap.Config.ARGB_8888)
+                a.file(img).outputStream().use { pixels.compress(Bitmap.CompressFormat.PNG,100,it) }
+                val attachment=a.file(img).readBytes()
+                a.dao.queue(Media(img,"image/png",true))
+                ui { views().filterIsInstance<NoteEditor>().first().insertImage(img) }
+                until("image persisted") { Note.read(a.dao.get(id)!!.body).blocks.any { it.attachmentId==img } }
+                check(service.posts.isEmpty())
+                ui { app.signOut() }
+                check(app.space.account==null && app.space.dao.get(id)==null)
+                login("b")
+                val b=app.space
+                check(!b.file(img).exists() && b.dao.media().isEmpty())
+                check(b.dao.get(id)==null && b.dao.dirty().isEmpty())
+                check(b.dao.cursor()==22L)
+                ui {
+                    check(views().filterIsInstance<TextView>().none { first in it.text.toString() })
+                    check(views().none { it is NoteEditor })
+                }
+                click("新建备忘录")
+                ui { views().filterIsInstance<NoteEditor>().first().text.append("乙的独立笔记") }
+                click("完成")
+                until("second user's write") { service.posts["b"]?.size==1 && b.dao.dirty().isEmpty() }
+                check(service.posts.getValue("b").none { it.id==id })
+                check(service.uploads.isEmpty())
+                ui { app.signOut() }
+                login("a")
+                until("first user's pending changes") {
+                    service.posts["a"]?.any { it.id==id }==true && app.space.dao.dirty().isEmpty() &&
+                        service.uploads["a"]?.contentEquals(attachment)==true
+                }
+                check(app.space.dao.cursor()==11L)
+                check(app.space.file(img).readBytes().contentEquals(attachment))
+                check(app.space.dao.list(false,null,"乙的独立笔记").isEmpty())
+                check(service.posts.getValue("b").none { it.id==id })
+                check(service.uploads["b"]==null)
+                service.invalidate()
+                ui { app.trigger() }
+                until("session expiration") { app.settings.expired }
+                check(app.space.dao.get(id)!=null)
+            } finally {
+                ui { app.signOut() }
+                check(app.space.dao.list(false,null,"").map { it.id } == previous)
+            }
         }
     }
 
@@ -223,7 +272,12 @@ class DeviceTests : Instrumentation() {
             app=targetContext.applicationContext as FinchApp
             val mode=options.getString("mode") ?: "smoke"
             rejection()
-            if(mode=="smoke") smoke() else linked(mode)
+            when(mode) {
+                "smoke" -> smoke()
+                "accounts" -> accounts()
+                "prepare","exchange","signout" -> linked(mode)
+                else -> error("Unknown mode")
+            }
             result.putString("result","passed")
             finish(Activity.RESULT_OK,result)
         } catch (t:Throwable) {

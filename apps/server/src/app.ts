@@ -14,7 +14,7 @@ import type { Config } from './config.js'
 export async function buildApp(cfg: Config, db?: Store, storage?: Storage) {
   const app = Fastify({ bodyLimit: 4 * 1024 * 1024, logger: false, requestTimeout: 60_000 })
   const store = db ?? (cfg.databaseUrl ? await postgres(cfg.databaseUrl) : sqlite(cfg.sqlite))
-  const listeners = new Set<(cursor: number) => void>()
+  const listeners = new Map<() => void, { hash: string; owner: string; emit: (cursor: number) => void }>()
   app.setErrorHandler((err, _, reply) => {
     if (err instanceof ApiError) return reply.code(err.status).send({ error: err.message })
     const status = err instanceof z.ZodError ? 400 : Number((err as { statusCode?: number }).statusCode)
@@ -22,12 +22,14 @@ export async function buildApp(cfg: Config, db?: Store, storage?: Storage) {
     return reply.code(500).send({ error: 'internal_error' })
   })
   app.addHook('onClose', async () => store.close())
-  await setupAuth(app, cfg)
+  await setupAuth(app, cfg, store, (hash) => {
+    for (const [close, listener] of listeners) if (listener.hash === hash) close()
+  })
   app.get('/health', async () => ({ ok: true }))
   app.get('/api/changes', async (req) => {
     const query = z.object({ since: z.string().regex(/^\d+$/).default('0') }).parse(req.query)
     const since = integer.parse(Number(query.since))
-    const rows = await store.page(since)
+    const rows = await store.page(since, req.user.id)
     const batch = rows.slice(0, pageSize)
     return {
       cursor: batch.at(-1)?.cursor ?? since,
@@ -36,19 +38,20 @@ export async function buildApp(cfg: Config, db?: Store, storage?: Storage) {
     }
   })
   app.post('/api/notes', async (req, reply) => {
-    const { outcome, changed } = await store.save(request.parse(req.body))
+    const { outcome, changed } = await store.save(request.parse(req.body), req.user.id)
     if (outcome.error) return reply.code(409).send(outcome)
-    if (changed) for (const emit of listeners) emit(changed)
+    if (changed)
+      for (const listener of listeners.values()) if (listener.owner === req.user.id) listener.emit(changed)
     return outcome
   })
 
-  const active = new Set<() => void>()
   app.addHook('preClose', async () => {
-    for (const stop of active) stop()
+    for (const stop of listeners.keys()) stop()
   })
-  app.get('/api/events', async (_, reply) => {
+  app.get('/api/events', async (req, reply) => {
+    const owner = req.user.id
     const res = reply.raw
-    const head = await store.cursor()
+    const head = await store.cursor(owner)
     reply.hijack()
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -63,20 +66,21 @@ export async function buildApp(cfg: Config, db?: Store, storage?: Storage) {
     }
     function stop() {
       clearInterval(timer)
-      listeners.delete(emit)
-      active.delete(stop)
+      listeners.delete(stop)
       res.end()
     }
     const timer = setInterval(() => {
       res.write(': heartbeat\n\n')
-      void store.cursor().then(emit).catch(stop)
+      void (async () => {
+        if (req.authHash && !(await store.session(req.authHash))) return stop()
+        emit(await store.cursor(owner))
+      })().catch(stop)
     }, 20_000)
-    active.add(stop)
-    listeners.add(emit)
+    listeners.set(stop, { hash: req.authHash, owner, emit })
     res.once('close', stop)
     emit(head)
   })
-  attachments(app, cfg, storage ?? (cfg.s3 ? bucket(cfg.s3) : undefined))
+  attachments(app, cfg, store, storage ?? (cfg.s3 ? bucket(cfg.s3) : undefined))
   const root = resolve(cfg.webRoot || fileURLToPath(new URL('../../web/dist/', import.meta.url)))
   if (existsSync(resolve(root, 'index.html'))) {
     await app.register(fastifyStatic, {

@@ -153,7 +153,9 @@ final class Sync {
     var statusChanged: ((String) -> Void)?
     var changed: ((Set<String>) -> Void)?
     var photoChanged: ((String) -> Void)?
-    private(set) var address = Service.defaultAddress
+    private var account: Profile?
+    private var verified = false
+    private var blocked: String?
     private(set) var online = false
     private var service: Service?
     private let monitor = NWPathMonitor()
@@ -166,38 +168,42 @@ final class Sync {
 
     init(store: Store) { self.store = store }
 
-    func start() {
+    func start(profile: Profile?, loginToken: String? = nil) {
+        // A legacy local profile must never silently upload into the first account.
+        guard let profile else { statusChanged?("仅存本机"); return }
+        account = profile
         monitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
             Task { @MainActor in self?.wake() }
         }
         monitor.start(queue: .global(qos: .utility))
         do {
-            if let saved = try store.metadata("server") ?? store.metadata("candidate") { address = saved }
-            if try store.metadata("linked") == "1", let key = try Credentials.load(address) {
-                connect(Service(base: try Service.validate(address), key: key))
-            } else { statusChanged?("已存本机") }
-        } catch { statusChanged?(error.localizedDescription) }
-    }
-
-    func configure(_ value: String, key: String) throws {
-        let url = try Service.validate(value)
-        if let linked = try store.metadata("server"), linked != value {
-            throw Failure.storage("该本地资料库已绑定其他服务，请勿跨账号同步")
+            guard let token = try loginToken ?? Credentials.load(profile.credential) else {
+                throw LoginError.expired
+            }
+            service = Service(base:profile.service,key:token)
+            wake()
+        } catch {
+            blocked = error.localizedDescription
+            statusChanged?(error.localizedDescription)
         }
-        guard !key.isEmpty else { throw Failure.badKey }
-        try Credentials.update(value, key: key)
-        try store.setMetadata(value, for: "candidate")
-        try store.setMetadata("1", for: "linked")
-        address = value
-        connect(Service(base: url, key: key))
     }
 
-    func disconnect() throws {
+    func retire() -> Service? {
+        let previous = service
         stop()
-        try store.setMetadata("0", for: "linked")
-        try Credentials.update(address, key: nil)
-        statusChanged?("已存本机")
+        monitor.cancel()
+        requested.removeAll()
+        statusChanged = nil
+        changed = nil
+        photoChanged = nil
+        return previous
+    }
+
+    private func suspend(_ message: String) {
+        blocked = message
+        stop()
+        statusChanged?(message)
     }
 
     private func stop() {
@@ -207,14 +213,8 @@ final class Sync {
         service = nil; online = false; needsPass = false; attempts = 0
     }
 
-    private func connect(_ service: Service) {
-        stop()
-        self.service = service
-        wake()
-    }
-
     func saved(immediate: Bool = false) {
-        guard service != nil else { statusChanged?("已存本机"); return }
+        guard service != nil else { statusChanged?(blocked ?? "已存本机"); return }
         statusChanged?("已存本机 · 待同步")
         delayed?.cancel()
         if pendingSince == nil { pendingSince = Date() }
@@ -232,7 +232,7 @@ final class Sync {
         retry?.cancel()
         retry = nil
         let generation = epoch
-        if stream == nil {
+        if verified && stream == nil {
             stream = Task {
                 var pause: UInt64 = 1
                 while !Task.isCancelled {
@@ -242,7 +242,10 @@ final class Sync {
                             guard let self, generation == epoch else { return }
                             if cursor > ((try? store.cursor()) ?? 0) { wake() }
                         }
-                    } catch Failure.badKey { return }
+                    } catch Failure.badKey {
+                        if generation == epoch { suspend(LoginError.expired.localizedDescription) }
+                        return
+                    }
                     catch { /* Reconnect without discarding the local outbox. */ }
                     if Task.isCancelled { return }
                     if -since.timeIntervalSinceNow > 15 { pause = 1 }
@@ -256,13 +259,13 @@ final class Sync {
         worker = Task {
             defer { if generation == epoch { worker = nil } }
             do {
-                if try store.metadata("server") == nil {
-                    // A typo or an invalid credential must never lock an unsynced library.
-                    let first = try await service.changes(since: store.cursor())
+                if !verified {
+                    guard let account else { throw LoginError.expired }
+                    let user = try await service.me()
                     try Task.checkCancellation()
-                    try store.setMetadata(address, for: "server")
-                    let ids = try store.consume(first)
-                    if !ids.isEmpty { changed?(ids) }
+                    try account.validate(user)
+                    verified = true
+                    wake()
                 }
                 repeat {
                     needsPass = false
@@ -297,7 +300,8 @@ final class Sync {
             } catch {
                 if generation != epoch || Task.isCancelled { return }
                 online = false
-                if case Failure.badKey = error { statusChanged?(error.localizedDescription); return }
+                if case Failure.badKey = error { suspend(LoginError.expired.localizedDescription); return }
+                if error is LoginError { suspend(error.localizedDescription); return }
                 if error is DecodingError { statusChanged?(Failure.invalidResponse.localizedDescription) }
                 else if error is Failure { statusChanged?(error.localizedDescription) }
                 else { statusChanged?("离线 · 已存本机") }
@@ -355,5 +359,41 @@ final class Sync {
                 }
             } while !Task.isCancelled
         }
+    }
+}
+
+extension Service {
+    static func available(_ base: URL) async throws -> Bool {
+        struct State: Decodable { let enabled: Bool }
+        let req = URLRequest(url:base.appendingPathComponent("api/auth/oidc/status"),timeoutInterval:12)
+        let (data,response) = try await session.data(for:req)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw LoginError.service }
+        return try JSONDecoder().decode(State.self,from:data).enabled
+    }
+
+    static func exchange(_ pending: LoginAttempt, code: String) async throws -> LoginReply {
+        var req = URLRequest(url:pending.service.appendingPathComponent("api/auth/native-exchange"),timeoutInterval:20)
+        req.httpMethod = "POST"
+        req.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        req.httpBody = try JSONEncoder().encode(["code":code,"verifier":pending.verifier,"client":"mac"])
+        let (data,response) = try await session.data(for:req)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw LoginError.invalidCallback }
+        let result = try JSONDecoder().decode(LoginReply.self,from:data)
+        guard !result.token.isEmpty else { throw LoginError.invalidCallback }
+        return result
+    }
+
+    func me() async throws -> Account {
+        struct Current: Decodable { let user: Account }
+        let (data,response) = try await Self.session.data(for:request("auth/me"))
+        _ = try checked(response)
+        return try JSONDecoder().decode(Current.self,from:data).user
+    }
+
+    func logout() async throws {
+        var req = request("auth/logout",body:Data("{}".utf8))
+        req.timeoutInterval = 8
+        let (_,response) = try await Self.session.data(for:req)
+        _ = try checked(response)
     }
 }

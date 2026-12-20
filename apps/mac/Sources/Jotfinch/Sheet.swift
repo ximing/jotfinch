@@ -10,6 +10,7 @@ final class NoteSheet: Paper {
     private let actions = NSStackView()
     private let compact: Bool
     private let host: App
+    let scope: UUID
     var note: Note
     private var pendingRemote: Note?
     private lazy var pin = Tool("pin","置顶") { [weak self] _ in self?.update { $0.pinned.toggle() } }
@@ -18,6 +19,7 @@ final class NoteSheet: Paper {
 
     init(host: App, compact: Bool) {
         self.host = host
+        self.scope = host.scope
         self.compact = compact
         self.body = BodyView.create(compact: compact)
         self.note = Note()
@@ -63,7 +65,7 @@ final class NoteSheet: Paper {
             }
         }
         body.loadImage = { [weak self] id in
-            guard let self, let url = try? self.host.store.imageURL(id) else { return nil }
+            guard let self, self.scope == self.host.scope, let url = try? self.host.store.imageURL(id) else { return nil }
             if FileManager.default.fileExists(atPath:url.path) { return url }
             self.host.sync.want(id)
             return nil
@@ -132,6 +134,7 @@ final class NoteSheet: Paper {
     }
 
     func update(_ edit: (inout Note) -> Void) {
+        guard scope == host.scope else { return }
         if let pending = pendingRemote {
             pendingRemote = nil
             if pending.blocks != note.blocks && note.id == pending.id {
@@ -171,7 +174,7 @@ final class NoteSheet: Paper {
         let dialog = NSOpenPanel()
         dialog.allowedContentTypes = [.jpeg,.png,.webP]
         dialog.allowsMultipleSelection = false
-        guard dialog.runModal() == .OK, let url = dialog.url else { return }
+        guard dialog.runModal() == .OK, scope == host.scope, let url = dialog.url else { return }
         do {
             let size = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
             guard size > 0 && size <= 10*1024*1024 else { throw Failure.tooLarge }

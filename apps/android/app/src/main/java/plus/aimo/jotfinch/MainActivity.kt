@@ -19,6 +19,9 @@ class MainActivity : Activity(), Observer {
     private lateinit var root: FrameLayout
     private lateinit var state: TextView
     private var note: Note? = null
+    private var renderedScope = ""
+    private var accountPanel: AlertDialog? = null
+    private var pickedFor: String? = null
     private var editor: NoteEditor? = null
     private var persisted = false
     private var outstanding = 0
@@ -50,16 +53,31 @@ class MainActivity : Activity(), Observer {
             view.setPadding(pads.left,pads.top,pads.right,pads.bottom)
             insets
         }
-        group = savedInstanceState?.getString("group")
-        trash = savedInstanceState?.getBoolean("trash") ?: false
-        query = savedInstanceState?.getString("query") ?: ""
-        first = savedInstanceState?.getInt("first") ?: 0
-        top = savedInstanceState?.getInt("top") ?: 0
+        renderedScope = app.space.id
+        val restored = savedInstanceState?.takeIf { it.getString("space")==renderedScope }
+        group = restored?.getString("group")
+        trash = restored?.getBoolean("trash") ?: false
+        query = restored?.getString("query") ?: ""
+        first = restored?.getInt("first") ?: 0
+        top = restored?.getInt("top") ?: 0
         home()
-        savedInstanceState?.getString("id")?.let { open(it, savedInstanceState.getInt("caret")) }
+        restored?.getString("id")?.let { open(it, restored.getInt("caret")) }
+        receiveLogin(intent)
+    }
+    override fun onNewIntent(incoming: Intent) {
+        super.onNewIntent(incoming)
+        receiveLogin(incoming)
+    }
+    private fun receiveLogin(incoming: Intent) {
+        if (incoming.action != Intent.ACTION_VIEW) return
+        val value = incoming.dataString
+        incoming.data = null
+        setIntent(Intent(this, MainActivity::class.java))
+        if (value != null) app.callback(value)
     }
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString("space",renderedScope)
         outState.putString("id",note?.id)
         outState.putInt("caret",editor?.selectionStart ?: 0)
         outState.putString("group",group)
@@ -68,7 +86,29 @@ class MainActivity : Activity(), Observer {
         outState.putInt("first",list?.firstVisiblePosition ?: first)
         outState.putInt("top",list?.getChildAt(0)?.top ?: top)
     }
-    override fun onStart() { super.onStart(); app.foreground(this); onChange() }
+    override fun onStart() {
+        super.onStart()
+        if (renderedScope != app.space.id) onAccountChanged()
+        app.foreground(this)
+        onChange()
+    }
+    override fun onLoginMessage(message: String) = toast(message)
+    override fun onAccountChanged() {
+        renderedScope = app.space.id
+        accountPanel?.dismiss()
+        accountPanel = null
+        pickedFor = null
+        group = null
+        trash = false
+        first = 0
+        top = 0
+        query = ""
+        folders = emptyList()
+        failed = false
+        outstanding = 0
+        adapter.show(emptyList())
+        home()
+    }
     override fun onStop() { app.background(this); super.onStop() }
 
     @Deprecated("Native activity navigation")
@@ -91,7 +131,8 @@ class MainActivity : Activity(), Observer {
             pad(8)
             background=tap()
             setOnClickListener { settings() }
-            contentDescription="同步设置"
+            maxWidth=dp(145)
+            contentDescription=if (app.space.account==null) "统一登录" else "账号与同步"
         }
         onSyncStatus(app.status)
         return state
@@ -101,9 +142,12 @@ class MainActivity : Activity(), Observer {
         state.text = when {
             failed -> "保存失败 · 请复制"
             outstanding > 0 -> "正在保存…"
+            app.space.account == null && status=="仅保存在本机" && editor==null -> "统一登录"
             else -> status
         }
-        state.setTextColor(if(failed || "有误" in status) Color.rgb(196,79,50) else dim)
+        val entry = state.text == "统一登录" || app.settings.expired
+        state.setTextColor(when { failed -> Color.rgb(196,79,50); entry -> accent; else -> dim })
+        state.background=tap(if (entry) honey else Color.TRANSPARENT,22)
     }
     override fun onWriteError() {
         failed = true
@@ -121,7 +165,11 @@ class MainActivity : Activity(), Observer {
         val screen = column()
         val header = row().apply {
             pad(19,7)
-            item(label("备忘录",31f,ink,true),0,60,1f)
+            val user=app.space.account
+            item(column().apply {
+                item(label("备忘录",30f,ink,true),MATCH)
+                item(label(user?.let { it.name.ifBlank { it.email } } ?: "本机空间",12f,dim).one(),MATCH)
+            },0,62,1f)
             item(syncText(),WRAP,44)
             item(icon(Glyph.CLOUD,"同步设置",accent) { settings() },42,44)
         }
@@ -191,7 +239,7 @@ class MainActivity : Activity(), Observer {
         val needle=query.trim()
         val filter=group
         val deleted=trash
-        app.io({ app.dao.folders() to app.dao.list(deleted,filter,needle) }) { (groups,data) ->
+        app.io({ dao.folders() to dao.list(deleted,filter,needle) }) { (groups,data) ->
             if (generation != seq || list == null || isDestroyed) return@io
             folders=groups
             filters.removeAllViews()
@@ -218,7 +266,7 @@ class MainActivity : Activity(), Observer {
     }
 
     private fun open(id:String,caret:Int=0) {
-        app.io({ app.dao.get(id)?.let { Note.read(it.body) } }) {
+        app.io({ dao.get(id)?.let { Note.read(it.body) } }) {
             if (it != null && !isDestroyed) openEditor(it,true,caret)
         }
     }
@@ -248,7 +296,7 @@ class MainActivity : Activity(), Observer {
             if (current != null) save(current,current.copy(blocks=blocks))
         }
         field.imageClick = { id ->
-            app.io({ sampledImage(app.file(id).path,2048) }) { bitmap ->
+            app.io({ sampledImage(file(id).path,2048) }) { bitmap ->
                 if(bitmap==null) toast("图片尚未下载") else
                     AlertDialog.Builder(this).setView(ImageView(this).apply {
                         adjustViewBounds=true
@@ -274,6 +322,7 @@ class MainActivity : Activity(), Observer {
                     menu(anchor,listOf("无序列表","有序列表","普通段落")) { field.kind(listOf("bullet","ordered","text")[it]) }
                 },0,48,1f)
                 item(icon(Glyph.PHOTO,"添加图片") {
+                    pickedFor=app.space.id
                     startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type="image/*"
@@ -293,6 +342,7 @@ class MainActivity : Activity(), Observer {
     }
 
     private fun save(old:Note,next:Note,leave:Boolean=false) {
+        if (renderedScope != app.space.id) return
         val current=next.copy(updatedAt=System.currentTimeMillis())
         if (note?.id == old.id) {
             note=current
@@ -301,7 +351,7 @@ class MainActivity : Activity(), Observer {
         }
         outstanding++
         onSyncStatus(app.status)
-        app.io({ app.dao.save(old,current) }) { stored ->
+        app.io({ dao.save(old,current) }) { stored ->
             outstanding--
             failed=false
             if (note == current) {
@@ -320,7 +370,7 @@ class MainActivity : Activity(), Observer {
         if (current == null) { if(list != null) refresh();return }
         if (media) editor?.imagesUpdated()
         val id=copies[current.id] ?: current.id
-        app.io({ app.dao.get(id)?.let { Note.read(it.body) } }) { newer ->
+        app.io({ dao.get(id)?.let { Note.read(it.body) } }) { newer ->
             val field=editor ?: return@io
             if (newer == null || note != current || outstanding != 0 || failed) return@io
             if (field.composing) {
@@ -356,7 +406,9 @@ class MainActivity : Activity(), Observer {
         fun show(n:Note) {
             val options=if(n.deleted) arrayOf("恢复笔记") else
                 arrayOf(if(n.pinned) "取消置顶" else "置顶","移到文件夹","移到最近删除")
+            val owner=app.space
             AlertDialog.Builder(this).setItems(options) { _, index ->
+                if (owner !== app.space) return@setItems
                 when {
                     n.deleted -> save(n,n.copy(deleted=false),true)
                     index==0 -> save(n,n.copy(pinned=!n.pinned))
@@ -367,15 +419,18 @@ class MainActivity : Activity(), Observer {
         }
         val current=note
         if(current?.id == id) show(current)
-        else app.io({ app.dao.get(id)?.let { Note.read(it.body) } }) { it?.let(::show) }
+        else app.io({ dao.get(id)?.let { Note.read(it.body) } }) { it?.let(::show) }
     }
 
     private fun move(n:Note) {
+        val owner=app.space
         val names=listOf("新建文件夹…","未分类")+folders
         AlertDialog.Builder(this).setTitle("移到文件夹").setItems(names.toTypedArray()) { _,i ->
+            if (owner !== app.space) return@setItems
             if (i==0) {
                 val input=EditText(this).apply { setSingleLine();hint="文件夹名称";filters=arrayOf(InputFilter.LengthFilter(60)) }
                 AlertDialog.Builder(this).setTitle("新建文件夹").setView(input).setPositiveButton("保存") { _,_ ->
+                    if (owner !== app.space) return@setPositiveButton
                     input.text.toString().trim().takeIf { it.isNotEmpty() }?.let { save(n,n.copy(folder=it)) }
                 }.setNegativeButton("取消",null).show()
             } else save(n,n.copy(folder=if (i==1) "" else names[i]))
@@ -383,49 +438,61 @@ class MainActivity : Activity(), Observer {
     }
 
     private fun settings() {
+        if (failed) { toast("请先复制尚未保存的内容"); return }
         val config=app.settings
-        val url=EditText(this).apply {
+        val account=app.space.account
+        val server=EditText(this).apply {
             setSingleLine()
             inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setText(config.root)
             textSize=15f
-        }
-        val secret=EditText(this).apply {
-            hint=if(config.configured) "留空保留已保存的密钥" else "输入个人同步密钥"
-            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            textSize=15f
             importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
             isSaveEnabled=false
         }
-        val pause=Switch(this).apply { text="暂停同步"; isChecked=config.paused }
         val body=column().apply {
-            pad(22,12)
-            item(label("服务地址",13f,dim),MATCH)
-            item(url,MATCH,48)
-            item(secret,MATCH,48)
-            item(pause,MATCH,54)
-            item(label("笔记始终保存在本机。配置后会将本机笔记同步到此服务。",13f,dim),MATCH)
-        }
-        val dialog=AlertDialog.Builder(this).setTitle("同步设置").setView(body)
-            .setPositiveButton("保存",null).setNegativeButton("取消",null)
-        if(config.configured) dialog.setNeutralButton("移除密钥") { _,_ ->
-            config.update(config.root,"",true,true)
-            app.resetConnection()
-        }
-        val panel=dialog.show()
-        panel.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
-            val server=url.text.toString().trim().trimEnd('/')
-            val token=secret.text.toString().trim()
-            when {
-                !validRoot(server) -> url.error="请输入 HTTPS 服务根地址"
-                config.root != server && config.bound -> url.error="此笔记库已与原服务器绑定，请先备份"
-                config.root != server && token.isBlank() -> secret.error="切换地址需重新输入密钥"
-                else -> try {
-                    config.update(server,token,pause.isChecked)
-                    panel.dismiss()
-                    app.resetConnection()
-                } catch (_:Exception) { secret.error="无法保存密钥，请检查输入" }
+            pad(24,16)
+            if (account==null) {
+                item(label("本机空间",18f,ink,true),MATCH)
+                item(label("登录后可在手机、Mac 和网页之间同步。本机笔记独立保留，不会自动上传。",14f,dim).apply { pad(0,10) },MATCH)
+                item(label("服务地址",13f,dim),MATCH)
+                item(server,MATCH,48)
+            } else {
+                item(label(account.name.ifBlank { "个人空间" },20f,ink,true),MATCH)
+                item(label(account.email,15f),MATCH)
+                item(label(account.root,13f,dim).apply { pad(0,8) },MATCH)
+                if (config.expired) item(label("会话已失效。离线内容已保留，重新登录后继续同步。",14f,accent),MATCH)
+                else item(Switch(this@MainActivity).apply {
+                    text="暂停同步"
+                    isChecked=config.paused
+                    setOnCheckedChangeListener { _,paused -> app.pause(paused) }
+                },MATCH,54)
+                item(label("切换或退出后，本账号的离线资料会保留在此设备，重新登录相同账号即可继续。",13f,dim),MATCH)
             }
+        }
+        val title = when {
+            account == null -> "统一登录"
+            config.expired -> "重新登录"
+            else -> "切换账号"
+        }
+        val dialog=AlertDialog.Builder(this).setTitle(if(account==null) "随处记录" else "账号与同步")
+            .setView(ScrollView(this).apply { addView(body) }).setPositiveButton(title,null)
+            .setNegativeButton("取消",null)
+        if(account!=null) dialog.setNeutralButton("退出登录") { _,_ -> app.signOut() }
+        val panel=dialog.show()
+        accountPanel=panel
+        panel.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val root=server.text.toString().trim().trimEnd('/')
+            if (!validRoot(root)) {
+                server.error="请输入 HTTPS 服务根地址"
+                return@setOnClickListener
+            }
+            val switch=account!=null && !config.expired
+            panel.dismiss()
+            if (switch) app.signOut()
+            try {
+                val target=Uri.parse(app.loginUrl(root,switch))
+                startActivity(Intent(Intent.ACTION_VIEW,target).addCategory(Intent.CATEGORY_BROWSABLE))
+            } catch (_: Exception) { toast("无法启动登录，请检查系统浏览器") }
         }
     }
 
@@ -434,16 +501,17 @@ class MainActivity : Activity(), Observer {
         super.onActivityResult(requestCode,resultCode,data)
         val uri=data?.data ?: return
         val field=editor ?: return
-        if(requestCode!=44 || resultCode!=RESULT_OK) return
+        if(requestCode!=44 || resultCode!=RESULT_OK || pickedFor != app.space.id) return
+        pickedFor=null
         app.io({ runCatching { importImage(uri) }.getOrNull() }) { id ->
             if (id == null) toast("请选择 10 MiB 内的 PNG、JPEG 或 WebP 图片")
             else if (field === editor) field.insertImage(id)
         }
     }
-    private fun importImage(uri:Uri):String {
+    private fun Workspace.importImage(uri:Uri):String {
         require(uri.scheme=="content")
         val id=uid()
-        val file=app.file(id)
+        val file=file(id)
         try {
             requireNotNull(contentResolver.openInputStream(uri)).use { input ->
                 file.outputStream().use { input.limitedCopy(it) }
@@ -452,7 +520,7 @@ class MainActivity : Activity(), Observer {
             BitmapFactory.decodeFile(file.path,options)
             require(options.outWidth>0 && options.outHeight>0 && options.outMimeType in
                 setOf("image/png","image/jpeg","image/webp"))
-            app.dao.queue(Media(id, options.outMimeType, true))
+            dao.queue(Media(id, options.outMimeType, true))
             return id
         } catch (e:Exception) {
             file.delete()

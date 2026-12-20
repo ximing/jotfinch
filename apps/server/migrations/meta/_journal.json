@@ -1,5 +1,1 @@
-{
-  "version": "7",
-  "dialect": "postgresql",
-  "entries": [{ "idx": 0, "version": "7", "when": 1780000000000, "tag": "0000_notes", "breakpoints": true }]
-}
+{"version":"7","dialect":"postgresql","entries":[{"idx":0,"version":"7","when":1780000000000,"tag":"0000_notes","breakpoints":true},{"idx":1,"version":"7","when":1797780000000,"tag":"0001_accounts","breakpoints":true}]}

@@ -68,7 +68,18 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         self.sidebar.isHidden.toggle()
         self.needsLayout = true
     }
-    private lazy var settings = Tool("gearshape","同步设置") { [weak self] _ in self?.host.configure() }
+    private lazy var settings: NSButton = {
+        let button = NSButton(title:host.profile?.user.display ?? "统一登录", target:host, action:#selector(App.configure))
+        button.image = icon("person.crop.circle",size:16)
+        button.imagePosition = .imageLeading
+        button.isBordered = false
+        button.contentTintColor = Ink.honey
+        button.font = .systemFont(ofSize:13,weight:.medium)
+        button.alignment = .left
+        button.cell?.lineBreakMode = .byTruncatingTail
+        button.toolTip = host.profile?.user.email ?? "通过系统浏览器登录"
+        return button
+    }()
     private lazy var create = Tool("square.and.pencil","新建备忘录   ⌘N") { [weak self] _ in self?.new() }
 
     init(host: App) {
@@ -119,7 +130,7 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         brand.frame = NSRect(x:20,y:h-43,width:140,height:26)
         section.frame = NSRect(x:20,y:h-84,width:140,height:18)
         leftScroll.frame = NSRect(x:6,y:53,width:162,height:h-146)
-        settings.frame = NSRect(x:13,y:12,width:30,height:30)
+        settings.frame = NSRect(x:16,y:12,width:144,height:30)
         collapse.frame = NSRect(x:10,y:h-43,width:30,height:30)
         listTitle.frame = NSRect(x:48,y:h-38,width:159,height:21)
         create.frame = NSRect(x:mid-44,y:h-43,width:30,height:30)

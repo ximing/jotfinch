@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { ApiError, id } from './model.js'
 import type { Config, S3 } from './config.js'
+import { legacy, type Store } from './store.js'
 import { originOf } from './auth.js'
 
 const limit = 10 * 1024 * 1024
@@ -68,13 +69,26 @@ export function bucket(conf: S3): Storage {
 }
 
 // Opaque, short-lived same-origin URLs work with S3 servers that do not allow browser CORS.
-export function attachments(app: FastifyInstance, cfg: Config, store?: Storage) {
-  const tickets = new Map<string, { method: string; file: string; meta?: Meta; until: number }>()
+export function attachments(app: FastifyInstance, cfg: Config, sessions: Store, store?: Storage) {
+  const tickets = new Map<
+    string,
+    { method: string; file: string; meta?: Meta; until: number; owner: string; hash: string; web: boolean }
+  >()
   function sign(req: FastifyRequest, file: string, meta?: Meta) {
     if (!store) throw new ApiError(503, 'attachments_disabled')
     const ticket = randomBytes(32).toString('base64url')
     while (tickets.size >= 4096) tickets.delete(tickets.keys().next().value!)
-    tickets.set(ticket, { file, method: meta ? 'PUT' : 'GET', meta, until: Date.now() + 5 * 60 * 1000 })
+    const owner = req.user.id
+    const scoped = owner === legacy.id ? file : owner + '/' + file
+    tickets.set(ticket, {
+      file: scoped,
+      method: meta ? 'PUT' : 'GET',
+      meta: meta ? { ...meta, id: scoped } : undefined,
+      until: Date.now() + 5 * 60 * 1000,
+      owner,
+      hash: req.authHash,
+      web: req.byCookie,
+    })
     return { url: originOf(req, cfg) + '/api/media/' + ticket }
   }
   app.addHook('onClose', async () => {
@@ -97,6 +111,12 @@ export function attachments(app: FastifyInstance, cfg: Config, store?: Storage) 
     async handler(req, reply) {
       const record = tickets.get(req.params.ticket)
       if (!record || record.method !== req.method || record.until < Date.now() || !store)
+        throw new ApiError(403, 'invalid_ticket')
+      if (
+        (req.user && req.user.id !== record.owner) ||
+        (record.web && req.authHash !== record.hash) ||
+        (record.hash && !(await sessions.session(record.hash)))
+      )
         throw new ApiError(403, 'invalid_ticket')
       try {
         if (record.meta) {

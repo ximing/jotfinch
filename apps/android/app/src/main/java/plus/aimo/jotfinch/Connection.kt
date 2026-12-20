@@ -22,11 +22,35 @@ fun InputStream.limitedCopy(out: OutputStream) {
     }
 }
 
-class Connection(val root: String, private val key: String) {
+class Connection(private val root: String, private val key: String? = null) {
+    private val sockets = mutableSetOf<HttpURLConnection>()
+    @Volatile private var closed = false
+
+    fun cancel() {
+        val active = synchronized(sockets) {
+            closed = true
+            sockets.toList()
+        }
+        active.forEach { runCatching { it.disconnect() } }
+    }
+
+    fun checkOwner(expected: Account) {
+        val actual = Account.parse(root,api("auth/me").second.getJSONObject("user"))
+        if (actual.scope != expected.scope) throw ServiceFailure(401)
+    }
+
+    private fun release(http: HttpURLConnection) {
+        synchronized(sockets) { sockets.remove(http) }
+        http.disconnect()
+    }
     private fun open(address: String): HttpURLConnection {
         val url = URL(address)
-        require(url.protocol == "https" || (url.protocol == "http" && url.host in listOf("localhost", "127.0.0.1")))
+        require(url.protocol == "https" || (BuildConfig.DEBUG && url.protocol == "http" && url.host in listOf("localhost", "127.0.0.1")))
         return (url.openConnection() as HttpURLConnection).apply {
+            synchronized(sockets) {
+                if (closed) throw IOException()
+                sockets.add(this)
+            }
             connectTimeout = 8000
             readTimeout = 12000
             useCaches = false
@@ -37,7 +61,7 @@ class Connection(val root: String, private val key: String) {
     fun api(path: String, body: String? = null, allowConflict: Boolean = false): Pair<Int,JSONObject> {
         val http = open(root + "/api/" + path)
         try {
-            http.setRequestProperty("Authorization", "Bearer " + key)
+            if (key != null) http.setRequestProperty("Authorization", "Bearer " + key)
             if (body != null) {
                 http.requestMethod = "POST"
                 http.setRequestProperty("Content-Type", "application/json")
@@ -52,7 +76,7 @@ class Connection(val root: String, private val key: String) {
             }
             return status to stream.bufferedReader().use { JSONObject(it.readText()) }
         } finally {
-            http.disconnect()
+            release(http)
         }
     }
 
@@ -60,7 +84,7 @@ class Connection(val root: String, private val key: String) {
         val http = open(root + "/api/events")
         try {
             http.readTimeout = 45000
-            http.setRequestProperty("Authorization", "Bearer " + key)
+            if (key != null) http.setRequestProperty("Authorization", "Bearer " + key)
             http.setRequestProperty("Accept","text/event-stream")
             http.setRequestProperty("Accept-Encoding","identity")
             if (!connect(http)) return
@@ -75,7 +99,7 @@ class Connection(val root: String, private val key: String) {
                 }
             }
         } finally {
-            http.disconnect()
+            release(http)
         }
     }
 
@@ -106,7 +130,7 @@ class Connection(val root: String, private val key: String) {
                 }
             }
         } finally {
-            http.disconnect()
+            release(http)
         }
     }
 }

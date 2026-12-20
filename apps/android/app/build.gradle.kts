@@ -7,6 +7,7 @@ plugins {
 android {
     namespace = "plus.aimo.jotfinch"
     compileSdk = 35
+    buildFeatures { buildConfig = true }
     ndkVersion = providers.gradleProperty("jotfinchNdkVersion").orElse("28.2.13676358").get()
     externalNativeBuild {
         cmake {
@@ -21,8 +22,8 @@ android {
         minSdk = 26
         targetSdk = 35
         testInstrumentationRunner = "plus.aimo.jotfinch.DeviceTests"
-        versionCode = System.getenv("VERSION_CODE")?.toInt() ?: 101
-        versionName = System.getenv("VERSION_NAME") ?: "0.1.1"
+        versionCode = System.getenv("VERSION_CODE")?.toInt() ?: 200
+        versionName = System.getenv("VERSION_NAME") ?: "0.2.0"
     }
     val releaseKey = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
     if (releaseKey != null) {

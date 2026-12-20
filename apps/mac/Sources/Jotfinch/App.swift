@@ -3,8 +3,15 @@ import ServiceManagement
 
 @MainActor
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let store: Store
-    let sync: Sync
+    private let root: URL
+    private(set) var store: Store
+    private(set) var sync: Sync
+    private(set) var profile: Profile?
+    private(set) var scope = UUID()
+    private var login: LoginController?
+    private var framePrefix: String {
+        profile.map { "Jotfinch.Desktop." + $0.space + "." } ?? "Jotfinch.Desktop."
+    }
     private(set) var panels = [String: Sticky]()
     private var detached = [String: NSWindow]()
     private var main: NSWindow!
@@ -26,6 +33,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     init(store: Store) {
+        self.root = store.folder
         self.store = store
         sync = Sync(store:store)
         super.init()
@@ -42,10 +50,33 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         main.backgroundColor = Ink.pane
         main.minSize = NSSize(width:875,height:480)
         main.isReleasedWhenClosed = false
-        library = Library(host:self)
-        main.contentView = library
+        if let saved = try? Profile.selected(in:root) {
+            do {
+                let active = try Store(at:saved.directory(inside:root))
+                store = active
+                sync = Sync(store:active)
+                profile = saved
+            } catch { fail(error) }
+        }
         main.center()
         main.setFrameAutosaveName("Jotfinch.Library")
+        installLibrary()
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(wake),
+                                                           name:NSWorkspace.didWakeNotification,object:nil)
+        if benchmarking {
+            main.close()
+            print("Desktop benchmark ready")
+            fflush(stdout)
+            return
+        }
+        main.makeKeyAndOrderFront(nil)
+        main.makeFirstResponder(library.editor.body)
+        NSApp.activate()
+    }
+
+    private func installLibrary(token: String? = nil) {
+        library = Library(host:self)
+        main.contentView = library
         library.reload(selectFirst:true)
         restoring = true
         if let cards = try? store.metadata("desktop") {
@@ -62,18 +93,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 sheet.body.load(sheet.note.blocks,reset:false)
             }
         }
-        sync.start()
-        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(wake),
-                                                           name:NSWorkspace.didWakeNotification,object:nil)
-        if benchmarking {
-            main.close()
-            print("Desktop benchmark ready")
-            fflush(stdout)
-            return
-        }
-        main.makeKeyAndOrderFront(nil)
-        main.makeFirstResponder(library.editor.body)
-        NSApp.activate()
+        sync.start(profile:profile,loginToken:token)
     }
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
@@ -89,7 +109,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { panels.isEmpty }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        for (key,panel) in panels { panel.saveFrame(usingName:"Jotfinch.Desktop." + key) }
+        for (key,panel) in panels { panel.saveFrame(usingName:framePrefix + key) }
         if !failedSave.isEmpty {
             for n in failedSave.values { do { try store.save(n) } catch { fail(error); return .terminateCancel } }
         }
@@ -106,6 +126,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func save(_ n: Note, source: NoteSheet) {
+        guard source.scope == scope else { return }
         do {
             try store.save(n)
             failedSave.removeValue(forKey:n.id)
@@ -156,7 +177,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func desktop(_ note: Note) {
         let id = note.id
         if let panel = panels.removeValue(forKey:id) {
-            panel.saveFrame(usingName:"Jotfinch.Desktop." + id)
+            panel.saveFrame(usingName:framePrefix + id)
             panel.close()
         } else if note.hasContent && !note.deleted {
             let p = Sticky(contentRect:NSRect(x:0,y:0,width:335,height:310),
@@ -181,7 +202,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             panels[id] = p
             editor.present(note)
             editor.setStatus(status)
-            let key = "Jotfinch.Desktop." + id
+            let key = framePrefix + id
             if !p.setFrameUsingName(key), let screen = NSScreen.main?.visibleFrame {
                 let distance = CGFloat((panels.count-1) % 6) * 34
                 p.setFrameTopLeftPoint(NSPoint(x:screen.maxX - p.frame.width - 26 - distance,
@@ -247,43 +268,111 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return menu
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if let url = urls.first(where: { $0.scheme == "jotfinch" }) { login?.accept(url) }
+    }
+
+    private func switchProfile(_ next: Profile?, token: String? = nil) throws {
+        let prior = profile
+        let target = try Store(at:next?.directory(inside:root) ?? root)
+        for editor in sheets where editor.body.hasMarkedText() { editor.body.unmarkText() }
+        for n in failedSave.values { try store.save(n) }
+        failedSave.removeAll()
+        if let next, let token { try Credentials.update(next.credential,key:token) }
+        try Profile.select(next,in:root)
+        refresh?.invalidate()
+        let previous = sync.retire()
+        scope = UUID()
+        for (key,panel) in panels {
+            panel.saveFrame(usingName:framePrefix + key)
+            panel.setFrameAutosaveName("")
+            panel.close()
+        }
+        panels.removeAll()
+        for win in Array(detached.values) { win.close() }
+        detached.removeAll()
+        main.makeFirstResponder(nil)
+        main.contentView = nil
+        store = target
+        sync = Sync(store:target)
+        profile = next
+        status = "已存本机"
+        installLibrary(token:token)
+        main.makeKeyAndOrderFront(nil)
+        main.makeFirstResponder(library.editor.body)
+        NSApp.activate()
+        if let prior, prior.credential != next?.credential {
+            do { try Credentials.update(prior.credential,key:nil) }
+            catch { fail(error) }
+        }
+        if let previous, token != previous.key {
+            let visibleScope = scope
+            Task {
+                do { try await previous.logout() }
+                catch Failure.badKey { /* Already revoked. */ }
+                catch {
+                    if scope == visibleScope && profile == nil {
+                        showStatus("已在本机退出 · 未能撤销远端会话")
+                    }
+                }
+            }
+        }
+    }
+
+    private func signIn(_ address: String, switching: Bool) {
+        login?.stop()
+        login = LoginController(window:main) { [weak self] result in
+            guard let self else { return }
+            self.login = nil
+            switch result {
+            case let .success((next,token)):
+                do { try self.switchProfile(next,token:token) }
+                catch { self.fail(error) }
+            case .failure(.cancelled): self.showStatus("已取消登录")
+            case .failure(let reason): self.fail(reason)
+            }
+        }
+        do {
+            showStatus("请在浏览器中完成登录")
+            try login?.start(address:address,switching:switching)
+        } catch { login = nil; fail(error) }
+    }
+
     @objc func configure() {
         let alert = NSAlert()
-        alert.messageText = "同步与启动"
-        alert.informativeText = "首次连接会将本机笔记同步至你的个人服务。已同步的资料库与服务地址绑定。"
-        let fields = NSView(frame:NSRect(x:0,y:0,width:326,height:146))
-        let address = NSTextField(frame:NSRect(x:0,y:100,width:326,height:25))
-        address.stringValue = sync.address
-        let key = NSSecureTextField(frame:NSRect(x:0,y:42,width:326,height:25))
-        key.placeholderString = "保存在 macOS 登录钥匙串"
+        alert.messageText = profile?.user.display ?? "统一登录"
+        if let profile {
+            alert.informativeText = profile.user.email + "\n退出后回到独立的本机空间。待同步笔记只在重新登录同一账号后发送。"
+        } else {
+            alert.informativeText = "通过系统浏览器登录，自动同步你的个人备忘录。本机空间独立保留，原有内容不会自动上传。"
+        }
+        let fields = NSView(frame:NSRect(x:0,y:0,width:350,height:95))
+        let address = NSTextField(frame:NSRect(x:0,y:36,width:350,height:25))
+        address.stringValue = profile?.service.absoluteString ?? Service.defaultAddress
         let first = label("服务地址",12)
-        first.frame = NSRect(x:0,y:128,width:315,height:18)
-        let second = label("个人同步密钥",12)
-        second.frame = NSRect(x:0,y:70,width:315,height:18)
+        first.frame = NSRect(x:0,y:66,width:320,height:18)
         let autostart = NSButton(checkboxWithTitle:"登录时启动 Jotfinch",target:nil,action:nil)
         autostart.frame = NSRect(x:0,y:0,width:326,height:26)
         let enabled = SMAppService.mainApp.status == .enabled
         autostart.state = enabled ? .on : .off
-        [first,address,second,key,autostart].forEach { fields.addSubview($0) }
+        [first,address,autostart].forEach { fields.addSubview($0) }
         alert.accessoryView = fields
-        alert.addButton(withTitle:"保存")
-        alert.addButton(withTitle:"取消")
-        alert.addButton(withTitle:"断开同步")
-        alert.window.initialFirstResponder = key
+        alert.addButton(withTitle:profile == nil ? "统一登录" : "切换账号")
+        alert.addButton(withTitle:"完成")
+        if profile != nil { alert.addButton(withTitle:"退出登录") }
         let result = alert.runModal()
         do {
-            if result == .alertThirdButtonReturn { try sync.disconnect(); return }
-            guard result == .alertFirstButtonReturn else { return }
             if enabled != (autostart.state == .on) {
                 if enabled { try SMAppService.mainApp.unregister() }
                 else { try SMAppService.mainApp.register() }
             }
-            let input = key.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
-            if !input.isEmpty {
-                let destination = address.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
-                    .trimmingCharacters(in:CharacterSet(charactersIn:"/"))
-                try sync.configure(destination,key:input)
-            } else if address.stringValue != sync.address { throw Failure.badKey }
+            if result == .alertThirdButtonReturn {
+                login?.stop()
+                login = nil
+                try switchProfile(nil)
+            } else if result == .alertFirstButtonReturn {
+                signIn(address.stringValue,switching:profile != nil)
+            }
         } catch { fail(error) }
     }
 
@@ -318,7 +407,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let app = group("Jotfinch")
         app.addItem(withTitle:"关于 Jotfinch",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
-        own(app,"同步设置…",#selector(configure),",")
+        own(app,"账号与同步…",#selector(configure),",")
         app.addItem(.separator())
         app.addItem(withTitle:"隐藏 Jotfinch",action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
         app.addItem(withTitle:"退出 Jotfinch",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
@@ -387,7 +476,7 @@ extension App {
         if let sticky = panels[note.id]?.contentView as? NoteSheet {
             sticky.body.toggle(2)
             save(sticky,"-desktop")
-            panels[note.id]?.saveFrame(usingName:"Jotfinch.Desktop." + note.id)
+            panels[note.id]?.saveFrame(usingName:framePrefix + note.id)
         }
     }
 }

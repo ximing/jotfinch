@@ -823,3 +823,93 @@ dialog select {
     transition: none !important;
   }
 }
+#settings {
+  max-width: 65%;
+  overflow: hidden;
+  justify-content: flex-start;
+}
+#who {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+}
+#avatar {
+  font-style: normal;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+#settings:not(.guest) #avatar {
+  background: var(--active);
+  color: var(--focus);
+  border-radius: 50%;
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+}
+#settings.guest {
+  color: var(--focus);
+}
+.account {
+  padding: 23px 25px 25px;
+}
+.account #fields {
+  text-align: center;
+}
+.account #fields img {
+  width: 64px;
+  height: 64px;
+  margin: 8px auto 10px;
+}
+.account #fields h3 {
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.account #fields p {
+  font-size: 14px;
+  margin: 7px 0;
+}
+.account #fields .privacy {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 20px;
+}
+.account #fields .email {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.account #fields .account-state {
+  display: inline-block;
+  background: var(--active);
+  color: var(--focus);
+  font-size: 12px;
+  border-radius: 12px;
+  padding: 2px 10px;
+}
+.account .actions {
+  gap: 12px;
+  margin-top: 25px;
+}
+.account .actions button {
+  height: 40px;
+  border-radius: 10px;
+  padding: 0 18px;
+}
+.account .actions #submit {
+  flex: 1;
+}
+.account #logout {
+  background: var(--ash);
+}
+.account #error {
+  text-align: center;
+}
+@media (max-width: 970px) {
+  .list-footer .sync-state {
+    color: var(--focus);
+  }
+}

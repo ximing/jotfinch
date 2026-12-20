@@ -194,7 +194,7 @@ class NoteEditor(context: Context, private val app: FinchApp) : EditText(context
                         setBounds(0,0,(scaleTo * bitmap.width).toInt(),(scaleTo * bitmap.height).toInt())
                     }
                 } else {
-                    if (loading.add(id)) app.io({ sampledImage(app.file(id).path, 768) }) { decoded ->
+                    if (loading.add(id)) app.io({ sampledImage(file(id).path, 768) }) { decoded ->
                         if (decoded != null) {
                             cache.put(id, decoded)
                             render()

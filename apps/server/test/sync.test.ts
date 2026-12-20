@@ -36,14 +36,14 @@ const op = (note: Note, base?: Note) => ({ opId: randomUUID(), note, base })
 const post = (payload: object) => ({ url: '/api/notes', method: 'POST' as const, headers, payload })
 const tmp = () => mkdtempSync(join(tmpdir(), 'jotfinch-'))
 
-test('production requires an explicit HTTPS origin and a nonempty key', () => {
+test('production rejects shared-key authentication', () => {
   assert.throws(() => configuration({}))
   assert.throws(() => configuration({ NODE_ENV: 'production', JOTFINCH_SYNC_KEY: key }))
   assert.throws(() =>
     configuration({ NODE_ENV: 'production', JOTFINCH_SYNC_KEY: key, PUBLIC_ORIGIN: 'http://example.com' }),
   )
   assert.throws(() => configuration({ JOTFINCH_SYNC_KEY: key, S3_BUCKET: 'x' }))
-  assert.ok(
+  assert.throws(() =>
     configuration({ NODE_ENV: 'production', JOTFINCH_SYNC_KEY: key, PUBLIC_ORIGIN: 'https://example.com' }),
   )
 })

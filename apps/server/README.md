@@ -1,35 +1,51 @@
-# Jotfinch sync server
+# Jotfinch 同步服务
 
-A single-user sync service for Mac, Android and Web. Each instance has one private sync key. All clients connected to the same instance share the same notebooks. The server can read the contents. Use separate instances, keys, databases and buckets for development and production.
+0.2.0 为每位登录用户建立独立的个人空间。服务器负责认证、按账号同步和转发图片。只能部署在可信环境，服务端可以读取正文。开发和生产环境应分别使用独立的登录应用、数据库、存储桶及服务地址。
 
-## Start from a release
+## 使用 Release 部署
 
-Use Node.js 22.19+ and pnpm 10.30.3. From the directory containing the downloaded archive run
+准备 Node.js 22.19 或更高版本、pnpm 10.30.3。在新目录中解压两个发布包，安装锁定版本的服务端依赖。解压时确保 Web 目录下直接包含 `index.html`。
 
 ```sh
 tar -xzf jotfinch-server.tar.gz
 pnpm install --prod --frozen-lockfile --filter @jotfinch/server
-cd apps/server
-cp .env.example .env
-chmod 600 .env
+unzip jotfinch-web.zip -d web
+cp apps/server/.env.example /etc/jotfinch.env
+chmod 600 /etc/jotfinch.env
 ```
 
-For a new deployment, generate a unique random key locally with `openssl rand -hex 32` and set `JOTFINCH_SYNC_KEY` in the protected environment file. The key must be 16–512 printable non-space ASCII characters. Keep the file out of source control. To start after configuration, run
+首次部署时在受保护的环境文件中配置下列字段。升级时保留已有文件和密钥，先备份数据库，再运行迁移。
+
+| 参数 | 配置 |
+| --- | --- |
+| `NODE_ENV`、`PUBLIC_ORIGIN` | 生产使用 `production` 和无尾斜杠的 HTTPS 根地址。测试可使用 `http://localhost:3031` |
+| `WEB_ROOT` | Web 解压后的绝对路径，应用挂在站点根目录 |
+| `OIDC_ISSUER` | 当前 realm 的 HTTPS issuer，必须提供同一 issuer 路径下的 discovery、授权、令牌及 JWKS 端点 |
+| `OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET` | 本服务专属的机密客户端，启用授权码和 S256 PKCE，禁用密码直连、隐式授权和自助注册 |
+| `OIDC_REDIRECT_URI` | 与统一登录后台登记完全相同的 `PUBLIC_ORIGIN/api/auth/oidc/callback` |
+| `OIDC_AUDIENCE` | 仅添加至 access token 的应用 audience。默认 scope 应含 basic、profile、email，签名算法使用 RS256 |
+| `SESSION_SECRET` | 用随机源生成至少 32 字节，编码成安全文本并长期保存。更换后所有会话失效 |
+| `DATABASE_URL` | 推荐指向独立的 PostgreSQL 数据库，使用 TLS，应用角色需要创建表和 Drizzle 迁移跟踪 schema 的权限 |
+| `SQLITE_PATH` | 没有配置 PostgreSQL 时使用，指向专用持久目录下的文件，备份时要包含已提交的 WAL |
 
 ```sh
-node --env-file=.env dist/index.js
+node --env-file=/etc/jotfinch.env apps/server/dist/migrate.js
+node --env-file=/etc/jotfinch.env apps/server/dist/index.js
 ```
 
-The service listens at `127.0.0.1:3031` by default. Check `GET /health`. Native clients use the service origin and key. The Web app exchanges the key for a signed HttpOnly session cookie valid for 30 days. Rotating the key invalidates previous cookies. Log out on shared devices and clear local data when appropriate.
+第一条只适用于 PostgreSQL。两种数据库在启动时均自动应用未执行的迁移。使用非特权用户运行服务，默认监听 `127.0.0.1:3031`。可用 `GET /health` 和 `GET /api/auth/oidc/status` 检查进程及配置，再用两个测试账号验证真实登录和相互隔离。
 
-## Operations
+在 Keycloak 客户端设置中，把 `PUBLIC_ORIGIN/api/auth/oidc/signed-out` 的完整地址登记为允许的注销后回调。普通登录沿用已有统一登录，退出 Jotfinch 只撤销当前应用会话。Web 和 Android 切换账号时，可以选择继续使用现有统一登录，或明确确认退出浏览器中的 Aimo 统一登录。后者可能让其他应用需要重新登录。Mac 使用独立的临时浏览器会话换号。
 
-- For production set `NODE_ENV=production` and **set PUBLIC_ORIGIN to the public HTTPS origin**, including any non-default port and without a trailing slash. Terminate TLS at the reverse proxy. Forward the original Host header, disable buffering for `/api/events` and allow idle connections beyond 20 seconds. Limit failed logins at the proxy, allow request bodies up to 10 MiB, and suppress logs for `/api/media/*` because the path contains a temporary capability. Restrict direct access to the backend port.
-- Extract the separate Web release into a folder containing `index.html` and set `WEB_ROOT` to that absolute directory before startup. The default in a source checkout is `apps/web/dist`. Serve the service and app at the same origin. Serve the application at the domain root. Set a distinct origin per instance to isolate browser data.
-- Without `DATABASE_URL` SQLite is used. Mount a persistent directory and set `SQLITE_PATH` to a file within it. Use a consistent SQLite backup that includes committed WAL changes. With `DATABASE_URL` point the service at an isolated PostgreSQL database. The application role needs privileges to apply Drizzle migrations, including creating the migration tracking schema. Back up before upgrades. Run `node --env-file=.env dist/migrate.js` to apply migrations in advance. Startup also applies pending migrations. Switching databases does not transfer existing notes.
-- Set all five S3 variables shown in `.env.example` to enable private JPEG, PNG and WebP images up to 10 MiB each. Grant read and write on the selected bucket's `attachments/` prefix only. Use HTTPS outside the local machine. Leave `S3_BUCKET` unset for text-only operation. The server issues five-minute, method-specific same-origin URLs and checks byte counts and image signatures. Clients must request a fresh URL after expiry or restart. The bucket does not require a browser CORS policy. Keep one service process per instance because the ticket cache and event stream are in memory.
-- Deletions are recoverable flags. This preview retains deleted notes, compressed operation receipts, and uploaded objects indefinitely to support retries. Include them in backups, monitor disk use and avoid putting sensitive data into a shared installation.
+当前版本只运行一个服务进程。临时登录事务、原生交换票据、图片链接和连接状态保存在内存，重启后须重新获取。会话摘要保存在数据库，授权有效期为 30 天。退出会撤销当前应用会话，切换账号会向统一登录发起重新认证。不要把凭据或用户数据放在 Web 目录内。
 
-## From source
+## 反向代理与附件
 
-At the workspace root use `pnpm install --frozen-lockfile`, `pnpm build`, `pnpm test` and `pnpm typecheck`. Export the server settings before `pnpm dev`. An optional integration test uses `JOTFINCH_TEST_DATABASE_URL`. Point it only at a disposable, empty local PostgreSQL database ending in `_test`. The release command `pnpm package:server` creates `artifacts/jotfinch-server.tar.gz` from a fixed list of runtime files. No live configuration or user data is included.
+- 同源 HTTPS 代理应转发原始 Host，关闭 `/api/events` 的缓冲，空闲超时大于 20 秒，允许 10 MiB 图片。禁止外部直接访问后端端口。关闭登录回调、临时图片路径和授权参数日志，隐藏 Cookie、Authorization、响应 Location 与请求体。限制登录请求速率。
+- 配置示例中的五个 S3 字段启用私有图片，支持 JPEG、PNG、WebP，单个文件最大 10 MiB。授权范围仅需目标桶 `attachments/*` 的 `s3:GetObject` 与 `s3:PutObject`。按账号写到 `attachments/<userId>/<attachmentId>`。服务端转发，浏览器不要求对象存储跨域配置。未设置 `S3_BUCKET` 时文字同步正常可用。
+- 0.1.x 的共享笔记、回执和附件保留在独立历史空间。升级不会自动授权给首个登录账号。需要查看旧数据时，可用备份在隔离的非生产环境按旧密钥模式打开。历史模式仅在不配置 OIDC、设置独立 `JOTFINCH_SYNC_KEY` 且非生产时启用。生产实例拒绝共享密钥。
+- 软删除记录、操作回执和附件目前长期保留。监控磁盘使用量，备份数据库和桶，定期演练恢复。
+
+## 源码验证
+
+仓库根目录执行 `pnpm install --frozen-lockfile`、`pnpm typecheck`、`pnpm test`、`pnpm build`。可设置 `JOTFINCH_TEST_DATABASE_URL` 额外测试 PostgreSQL，此地址只能指向本地可丢弃、名称以 `_test` 结尾的测试库。执行 `pnpm package:server` 在 `artifacts/` 生成 `jotfinch-server.tar.gz`，仅打包运行文件、迁移、示例和说明。

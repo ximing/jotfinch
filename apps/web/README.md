@@ -1,7 +1,9 @@
-# Web
+# Jotfinch Web
 
-At the workspace root, run `pnpm install --frozen-lockfile` and `pnpm --filter @jotfinch/web dev`. The dev server proxies API requests to the local sync service at `http://127.0.0.1:3031` by default. Use `JOTFINCH_BACKEND` to override this address. Keep the server's public origin consistent with the browser origin.
+使用浏览器访问部署的同源站点。首次在线加载完成后，编辑器、应用外壳和已读取的笔记可离线使用。网页关闭后无法保证同步，下次打开时继续处理。
 
-Run `pnpm --filter @jotfinch/web build` and serve `dist` at the root of an HTTPS origin or localhost. Point the server's `WEB_ROOT` at the built directory. The production build caches its shell, including the editor, for offline use. If you use `vite preview` for integration, set `JOTFINCH_BACKEND` as in development.
+在左下角选择“统一登录”。窄屏请点列表底部的登录入口。每个应用账号有独立的本机 IndexedDB，未登录的草稿另外保存，不自动上传。退出会隐藏该账号的笔记，不会删除未发送内容。若退出时断网，网页将在恢复网络后补做会话撤销。公用设备应使用独立浏览器配置。不要清除仍有未同步内容的网站数据。
 
-Writing a note stores it in IndexedDB. Enable synchronization from Settings using the instance's private key. A signed HttpOnly cookie keeps the web session, and no sync key is stored in local storage. Other tabs wait for the current editor to close in browsers with Web Locks support. On shared machines, disconnect before clearing browser data. Never clear unsynced data. For a new server or user, use a separate browser profile or origin.
+在仓库根目录执行 `pnpm install --frozen-lockfile` 和 `pnpm --filter @jotfinch/web build`，将生成的 `apps/web/dist` 提供给[服务端](../server/README.md)的 `WEB_ROOT`。本机联调可使用 `pnpm --filter @jotfinch/web dev`，默认代理到 `http://127.0.0.1:3031`，可通过 `JOTFINCH_BACKEND` 调整。统一登录的回调必须与浏览器实际访问的地址完全一致。验证离线使用时需要生产构建和 HTTPS 或 localhost。
+
+编辑使用 ProseMirror，支持 Web Locks 的浏览器中同一站点仅一个标签页持有编辑权。第二页会等待第一屏关闭。应用外壳缓存不包含 API 响应、会话或图片。

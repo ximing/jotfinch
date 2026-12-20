@@ -5,6 +5,7 @@ import { Editor } from './editor'
 import { icon } from './icons'
 import { newNote, lines, uuid, type Note } from './model'
 import { Workspace } from './sync'
+import { type User, identify, leaveAccount, signIn, oidcEnabled, spaceKey } from './accounts'
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, value = '', cls = '') {
@@ -50,7 +51,10 @@ let ws: Workspace,
   drawn = '',
   scope = 'all',
   renderTimer = 0
-const customFolders = new Set<string>(JSON.parse(localStorage.getItem('folders') || '[]'))
+let user: User | undefined
+let closed = false
+const customFolders = new Set<string>()
+const pref = (key: string) => spaceKey(user, key)
 const all = () => [...ws.notes.values()].map((r) => r.note)
 const folders = () =>
   [
@@ -126,7 +130,7 @@ function drawList() {
       path.prepend(icon('folder'))
       b.append(path)
     }
-    b.onclick = () => openNote(n)
+    b.onclick = () => openNote(ws.notes.get(n.id)?.note)
     fragment.append(b)
   }
   if (!visible.length)
@@ -164,7 +168,10 @@ function showEditor() {
   drawn = n.id
 }
 function refresh(changes?: string[]) {
-  for (const el of document.querySelectorAll<HTMLElement>('.sync-state')) el.textContent = ws.status()
+  if (closed) return
+  for (const el of document.querySelectorAll<HTMLElement>('.sync-state')) {
+    el.textContent = !user && el.closest('.list-footer') ? '统一登录' : ws.status()
+  }
   if (!changes?.length) return
   if (active && changes.includes(active.id)) {
     active = ws.notes.get(active.id)?.note
@@ -179,7 +186,7 @@ function refresh(changes?: string[]) {
 function openNote(n?: Note, show = true) {
   formats.hidden = true
   active = n
-  if (n) localStorage.setItem('note', n.id)
+  if (n) localStorage.setItem(pref('note'), n.id)
   $('page').scrollTop = 0
   if (show && n) app.classList.add('editing')
   showEditor()
@@ -189,7 +196,7 @@ function selectScope(key: string) {
   app.classList.remove('drawer', 'editing')
   search.value = ''
   scope = key
-  localStorage.setItem('scope', scope)
+  localStorage.setItem(pref('scope'), scope)
   list.scrollTop = 0
   openNote(filtered()[0] ?? (scope === 'trash' ? undefined : newNote(folder())), false)
 }
@@ -223,25 +230,111 @@ async function insert(file: File) {
     toast('图片保存失败，请检查浏览器储存空间')
   }
 }
+
+async function transition(switching: boolean) {
+  if (closed) return
+  closed = true
+  clearTimeout(renderTimer)
+  dialog.close()
+  app.hidden = true
+  search.value = ''
+  $('notice').hidden = true
+  $('gate').textContent = switching ? '正在连接统一登录…' : '正在退出登录…'
+  $('gate').hidden = false
+  await ws.leave()
+  if (user) await leaveAccount(user.id)
+  if (switching) {
+    try {
+      await signIn()
+      return
+    } catch {}
+  }
+  location.replace('/')
+}
+
+function accountDialog() {
+  const form = $<HTMLFormElement>('form')
+  dialog.classList.add('account')
+  $('heading').textContent = user ? '账号与同步' : '统一登录'
+  fields.replaceChildren()
+  const mark = element('img')
+  mark.src = '/finch.svg'
+  mark.alt = ''
+  fields.append(mark, element('h3', user?.name || '让备忘录随身走'))
+  if (user) {
+    fields.append(element('p', user.email, 'email'), element('p', ws.status(), 'account-state'))
+    fields.append(element('p', '退出后，本机草稿会留在这个账号下。再次登录同一账号即可接着写。'))
+  } else {
+    fields.append(
+      element('p', '在 Mac、Android 和浏览器上同步备忘录。'),
+      element('p', '本机笔记单独保留，登录后不会自动上传。', 'privacy'),
+    )
+  }
+  const message = $('error')
+  message.textContent = ''
+  submit.disabled = false
+  logout.hidden = !user
+  logout.onclick = () => void transition(false)
+  submit.textContent = user ? '切换账号' : '使用 Aimo 统一登录'
+  form.onsubmit = async (event) => {
+    event.preventDefault()
+    if (submit.disabled) return
+    submit.disabled = true
+    message.textContent = ''
+    try {
+      if (!navigator.onLine) throw Error('offline')
+      if (await oidcEnabled()) await transition(true)
+      else {
+        const pass = fields.querySelector('input')
+        if (!pass) {
+          fields.replaceChildren(element('p', '本地开发实例使用专用密钥。原有本机笔记将继续单独保存。'))
+          const input = element('input')
+          input.type = 'password'
+          input.autocomplete = 'off'
+          input.required = true
+          input.placeholder = '开发实例同步密钥'
+          fields.append(input)
+          input.focus()
+          submit.textContent = '连接本地实例'
+          return
+        }
+        const response = await fetch('/api/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: pass.value }),
+        })
+        pass.value = ''
+        if (!response.ok) throw Error('key')
+        location.replace('/')
+      }
+    } catch {
+      message.textContent = '暂时无法登录，请检查网络或稍后再试。'
+    } finally {
+      submit.disabled = false
+    }
+  }
+  dialog.onclose = () => {
+    fields.replaceChildren()
+    dialog.classList.remove('account')
+  }
+  dialog.showModal()
+}
+
 function modal(mode: string) {
-  const login = mode === 'settings',
-    moving = mode === 'move'
-  $('heading').textContent = login ? '同步设置' : moving ? '移动备忘录' : '新建文件夹'
+  if (mode === 'settings') {
+    accountDialog()
+    return
+  }
+  const moving = mode === 'move'
+  $('heading').textContent = moving ? '移动备忘录' : '新建文件夹'
   $('error').textContent = ''
   fields.replaceChildren()
   const input = element('input')
   input.autocomplete = 'off'
-  input.maxLength = login ? 512 : 80
+  input.maxLength = 80
   input.required = !moving
-  input.type = login ? 'password' : 'text'
-  input.placeholder = login ? '输入个人同步密钥' : moving ? '或新建文件夹' : '文件夹名称'
+  input.placeholder = moving ? '或新建文件夹' : '文件夹名称'
   let choice: HTMLSelectElement | undefined
-  if (login) {
-    fields.append(
-      element('p', location.origin),
-      element('p', '使用同一台服务器的密钥，关联此浏览器和其他设备。断开同步后本机保留备忘录。'),
-    )
-  }
   if (moving) {
     choice = element('select')
     choice.setAttribute('aria-label', '目标文件夹')
@@ -254,46 +347,23 @@ function modal(mode: string) {
     fields.append(choice)
   }
   fields.append(input)
-  logout.hidden = !login || !ws.enabled
-  logout.onclick = async () => {
-    try {
-      await ws.logout()
-      dialog.close()
-    } catch {
-      $('error').textContent = '请联网后再断开同步。'
-    }
-  }
-  submit.textContent = login ? '连接同步' : moving ? '移动' : '新建'
-  $<HTMLFormElement>('form').onsubmit = async (e) => {
+  logout.hidden = true
+  submit.disabled = false
+  submit.textContent = moving ? '移动' : '新建'
+  $<HTMLFormElement>('form').onsubmit = (e) => {
     e.preventDefault()
-    const value = input.value.trim()
-    if (!moving && !value) return
-    try {
-      submit.disabled = true
-      if (login) {
-        await ws.login(value)
-        toast('已连接同步服务')
-      } else {
-        const name = value || choice?.value || ''
-        if (name) {
-          customFolders.add(name)
-          localStorage.setItem('folders', JSON.stringify([...customFolders]))
-        }
-        if (moving) {
-          mutate({ folder: name })
-          if (folder() && folder() !== name) selectScope(scope)
-        } else selectScope('f:' + name)
-        drawList()
-      }
-      dialog.close()
-    } catch {
-      $('error').textContent = '连接失败，请检查网络和同步密钥。'
-    } finally {
-      submit.disabled = false
+    const name = input.value.trim() || choice?.value || ''
+    if (!moving && !name) return
+    if (name) {
+      customFolders.add(name)
+      localStorage.setItem(pref('folders'), JSON.stringify([...customFolders]))
     }
-  }
-  dialog.onclose = () => {
-    input.value = ''
+    if (moving) {
+      mutate({ folder: name })
+      if (folder() && folder() !== name) selectScope(scope)
+    } else selectScope('f:' + name)
+    drawList()
+    dialog.close()
   }
   dialog.showModal()
   input.focus()
@@ -302,7 +372,7 @@ function sidebar() {
   if (matchMedia('(max-width: 970px)').matches) app.classList.toggle('drawer')
   else {
     app.classList.toggle('collapsed')
-    localStorage.setItem('collapsed', String(app.classList.contains('collapsed')))
+    localStorage.setItem(pref('collapsed'), String(app.classList.contains('collapsed')))
   }
 }
 function bindings() {
@@ -348,7 +418,7 @@ function bindings() {
     if (e.key === 'Enter' && filtered()[0]) openNote(filtered()[0])
   }
   document.onkeydown = (e) => {
-    if (dialog.open || e.isComposing) return
+    if (closed || dialog.open || e.isComposing) return
     if (e.key === 'Escape') {
       formats.hidden = true
       app.classList.remove('drawer')
@@ -367,8 +437,24 @@ function bindings() {
   }
 }
 async function boot() {
-  const db = await openDB()
-  ws = new Workspace(db, refresh)
+  const result = new URL(location.href).searchParams.get('auth')
+  user = await identify()
+  if (result) history.replaceState(null, '', '/')
+  if (result && result !== 'success') toast('登录未完成，本机笔记已保留。')
+  $('who').textContent = user?.name || '统一登录'
+  if (user) $('avatar').textContent = Array.from(user.name)[0]?.toUpperCase() || '我'
+  else $('avatar').append(icon('gear'))
+  $('settings').classList.toggle('guest', !user)
+  customFolders.clear()
+  for (const folder of JSON.parse(localStorage.getItem(pref('folders')) || '[]')) customFolders.add(folder)
+  const db = await openDB(user?.id)
+  ws = new Workspace(db, refresh, user?.id, () => {
+    if (closed) return
+    closed = true
+    app.hidden = true
+    dialog.close()
+    void ws.leave().finally(() => location.replace('/'))
+  })
   await ws.load()
   editor = new Editor(
     $('editor'),
@@ -382,16 +468,16 @@ async function boot() {
   bindings()
   $('gate').hidden = true
   app.hidden = false
-  scope = localStorage.getItem('scope') || 'all'
-  app.classList.toggle('collapsed', localStorage.getItem('collapsed') === 'true')
+  scope = localStorage.getItem(pref('scope')) || 'all'
+  app.classList.toggle('collapsed', localStorage.getItem(pref('collapsed')) === 'true')
   const notes = filtered()
   openNote(
-    notes.find((n) => n.id === localStorage.getItem('note')) ??
+    notes.find((n) => n.id === localStorage.getItem(pref('note'))) ??
       notes[0] ??
       (scope === 'trash' ? undefined : newNote(folder())),
     false,
   )
-  if (active && !active.deleted && !mobile()) editor.focus()
+  if (active && !active.deleted && !mobile() && !user) editor.focus()
   refresh()
   ws.start()
   void navigator.storage?.persist?.().catch(() => false)

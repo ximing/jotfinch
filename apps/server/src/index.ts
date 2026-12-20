@@ -15,6 +15,6 @@ try {
     })
   }
 } catch {
-  console.error('Jotfinch failed to start. Check JOTFINCH_SYNC_KEY, database, S3 and listening address.')
+  console.error('Jotfinch failed to start. Check OIDC settings, database, S3 and listening address.')
   process.exit(1)
 }

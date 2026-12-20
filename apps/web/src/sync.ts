@@ -7,21 +7,33 @@ class Problem extends Error {
     super('sync')
   }
 }
-async function api<T>(path: string, body?: unknown, method = body ? 'POST' : 'GET'): Promise<T> {
-  const r = await fetch('/api/' + path, {
-    method,
-    credentials: 'same-origin',
-    ...(body ? { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } } : {}),
-    signal: AbortSignal.timeout(15000),
-  })
-  if (!r.ok && !(r.status === 409 && path === 'notes')) throw new Problem(r.status)
-  return r.json()
-}
-
 export class Workspace {
   readonly notes = new Map<string, Row>()
   cursor = 0
-  enabled = localStorage.getItem('sync') === 'on'
+  enabled: boolean
+  private readonly aborter = new AbortController()
+  private stopped = false
+  private imageRetry = 0
+  private async api<T>(path: string, body?: unknown): Promise<T> {
+    const r = await fetch('/api/' + path, {
+      method: body ? 'POST' : 'GET',
+      credentials: 'same-origin',
+      headers: { 'X-Jotfinch-User': this.owner!, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.any([this.aborter.signal, AbortSignal.timeout(15000)]),
+    })
+    if (!r.ok && !(r.status === 409 && path === 'notes')) throw new Problem(r.status)
+    return r.json()
+  }
+  async leave() {
+    this.stopped = true
+    this.enabled = false
+    this.aborter.abort()
+    this.closeEvents()
+    clearTimeout(this.timer)
+    clearTimeout(this.imageRetry)
+    await this.db.flush()
+  }
   private events?: EventSource
   private timer = 0
   private retry = 1000
@@ -38,7 +50,11 @@ export class Workspace {
   constructor(
     readonly db: Store,
     readonly update: (changed?: string[]) => void,
-  ) {}
+    readonly owner?: string,
+    readonly expired?: () => void,
+  ) {
+    this.enabled = Boolean(owner)
+  }
   async load() {
     const initial = await this.db.initial()
     for (const row of initial.rows) this.notes.set(row.note.id, row)
@@ -65,7 +81,7 @@ export class Workspace {
   wake() {
     if (!this.enabled || this.needsLogin || !navigator.onLine || document.hidden) return
     if (!this.events) {
-      this.events = new EventSource('/api/events')
+      this.events = new EventSource('/api/events?owner=' + encodeURIComponent(this.owner!))
       this.events.onmessage = (e) => {
         if (JSON.parse(e.data).cursor > this.cursor) this.schedule(0)
       }
@@ -76,22 +92,6 @@ export class Workspace {
   closeEvents() {
     this.events?.close()
     this.events = undefined
-  }
-  async login(key: string) {
-    await api('session', { key })
-    localStorage.setItem('sync', 'on')
-    this.enabled = true
-    this.needsLogin = false
-    this.retry = 1000
-    this.wake()
-    this.update()
-  }
-  async logout() {
-    await api('session', undefined, 'DELETE')
-    this.enabled = false
-    this.closeEvents()
-    localStorage.removeItem('sync')
-    this.update()
   }
   status() {
     if (this.failed) return '本机保存失败'
@@ -161,7 +161,7 @@ export class Workspace {
         if (!local.pending) await this.persist([{ ...local, pending }])
         let response
         try {
-          response = await api<{ note: Note; error?: string }>('notes', pending)
+          response = await this.api<{ note: Note; error?: string }>('notes', pending)
         } catch (e) {
           if (e instanceof Problem && [400, 413, 422].includes(e.status)) {
             // A definitive rejection never reached storage. Network failures keep the
@@ -174,17 +174,17 @@ export class Workspace {
           }
           throw e
         }
-        if (this.composing) break
+        if (this.composing || this.stopped) break
         const rows = accept(this.notes.get(id)!, response.note, !!response.error)
         await this.persist(rows)
         if (rows.some((row) => row.dirty)) this.again = true
       }
       let more = true
       while (more && this.enabled && !this.composing) {
-        const page = await api<{ cursor: number; notes: Note[]; more: boolean }>(
+        const page = await this.api<{ cursor: number; notes: Note[]; more: boolean }>(
           'changes?since=' + this.cursor,
         )
-        if (this.composing) break
+        if (this.composing || this.stopped) break
         const rows = page.notes
           .filter((n) => {
             const existing = this.notes.get(n.id)
@@ -198,9 +198,11 @@ export class Workspace {
       this.retry = 1000
       if (!this.filesBusy) void this.uploadImages()
     } catch (e) {
+      if (this.stopped) return
       if (e instanceof Problem && e.status === 401) {
         this.needsLogin = true
         this.closeEvents()
+        this.expired?.()
       } else {
         this.disconnected = true
         delay = this.retry + Math.floor(Math.random() * 250)
@@ -220,9 +222,11 @@ export class Workspace {
   async image(id: string): Promise<Blob> {
     const cached = await this.db.getImage(id)
     if (cached) return cached.body
-    if (!this.enabled) throw new Error('offline')
-    const { url } = await api<{ url: string }>('attachments/' + encodeURIComponent(id))
-    const res = await fetch(url, { signal: AbortSignal.timeout(30000) })
+    if (!this.enabled || this.needsLogin) throw new Error('offline')
+    const { url } = await this.api<{ url: string }>('attachments/' + encodeURIComponent(id))
+    const res = await fetch(url, {
+      signal: AbortSignal.any([this.aborter.signal, AbortSignal.timeout(30000)]),
+    })
     if (!res.ok) throw new Problem(res.status)
     const body = await res.blob()
     await this.db.image({ id, body, pending: false })
@@ -237,7 +241,7 @@ export class Workspace {
         if (!file?.pending) continue
         const body = file.body
         try {
-          const { url } = await api<{ url: string }>('attachments', {
+          const { url } = await this.api<{ url: string }>('attachments', {
             id: file.id,
             size: body.size,
             contentType: body.type,
@@ -246,7 +250,7 @@ export class Workspace {
             method: 'PUT',
             body,
             headers: { 'Content-Type': body.type },
-            signal: AbortSignal.timeout(45000),
+            signal: AbortSignal.any([this.aborter.signal, AbortSignal.timeout(45000)]),
           })
           if (res.ok) await this.db.image({ ...file, pending: false })
         } catch {
@@ -254,7 +258,9 @@ export class Workspace {
         }
       }
       this.pendingImages = (await this.db.uploads()).length > 0
-      if (this.pendingImages) window.setTimeout(() => this.schedule(0), 30000)
+      clearTimeout(this.imageRetry)
+      if (this.pendingImages && !this.stopped)
+        this.imageRetry = window.setTimeout(() => this.schedule(0), 30000)
     } finally {
       this.filesBusy = false
       this.update()

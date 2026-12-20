@@ -13,8 +13,8 @@ function done(tx: IDBTransaction) {
     tx.onabort = () => reject(tx.error ?? Error('storage'))
   })
 }
-export async function openDB() {
-  const req = indexedDB.open('jotfinch', 1)
+export async function openDB(owner?: string) {
+  const req = indexedDB.open(owner ? 'jotfinch.account.' + owner : 'jotfinch', 1)
   req.onupgradeneeded = () => {
     const db = req.result
     db.createObjectStore('notes', { keyPath: 'note.id' })
@@ -26,6 +26,9 @@ export async function openDB() {
   db.onversionchange = () => db.close()
   const read = (name: string) => db.transaction(name).objectStore(name)
   return {
+    async flush() {
+      await done(db.transaction(['notes', 'meta', 'images'], 'readwrite'))
+    },
     async initial() {
       const [rows, cursor] = await Promise.all([
         value<Row[]>(read('notes').getAll()),

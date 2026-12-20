@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 arch=${1:-$(uname -m)}
 case "$arch" in arm64|x86_64) ;; *) echo "Expected arm64 or x86_64" >&2; exit 1 ;; esac
-version=${VERSION:-0.1.0}
+version=${VERSION:-0.2.0}
 number=${BUILD_NUMBER:-1}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$number" =~ ^[0-9]+$ ]] || exit 2
 swift build -c release --arch "$arch" --product Jotfinch
@@ -26,6 +26,11 @@ cat > "$app/Contents/Info.plist" <<XML
 <key>CFBundleIconFile</key><string>Jotfinch</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIdentifier</key><string>plus.aimo.jotfinch</string>
+<key>CFBundleURLTypes</key><array><dict>
+<key>CFBundleURLName</key><string>plus.aimo.jotfinch.auth</string>
+<key>CFBundleURLSchemes</key><array><string>jotfinch</string></array>
+<key>CFBundleTypeRole</key><string>Editor</string>
+</dict></array>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$number</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
@@ -36,10 +41,14 @@ cat > "$app/Contents/Info.plist" <<XML
 </dict></plist>
 XML
 plutil -lint "$app/Contents/Info.plist"
+# Signing on a separate trusted runner consumes only these three files.
+COPYFILE_DISABLE=1 tar -C "$app/Contents" -czf "$PWD/dist/Jotfinch-macOS-$arch.tar.gz" \
+  Info.plist MacOS/Jotfinch Resources/Jotfinch.icns
+if [[ "${JF_STAGE_ONLY:-0}" == 1 ]]; then exit 0; fi
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 ln -s /Applications "$stage/image/Applications"
-destination="$PWD/dist/Jotfinch-macOS-$arch.dmg"
+destination="$PWD/dist/Jotfinch-development-$arch.dmg"
 hdiutil create -ov -format UDZO -fs HFS+ -volname Jotfinch -srcfolder "$stage/image" "$destination"
 hdiutil verify "$destination"
 shasum -a 256 "$destination"

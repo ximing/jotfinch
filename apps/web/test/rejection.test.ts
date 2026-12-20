@@ -23,7 +23,7 @@ for (const status of [400, 413, 422]) {
       uploads: async () => [],
     } as unknown as Store
     const sent: Request[] = []
-    let ws = new Workspace(db, () => {})
+    let ws = new Workspace(db, () => {}, 'account-test')
     t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
       if (url === '/api/changes?since=0') return Response.json({ cursor: 0, notes: [], more: false })
       const op: Request = JSON.parse(String(init.body))
@@ -41,7 +41,7 @@ for (const status of [400, 413, 422]) {
     assert.equal(stored.get(note.id)?.pending, undefined)
     assert.ok(stored.get(note.id)?.dirty)
     assert.equal(stored.get(other.id)?.dirty, false)
-    ws = new Workspace(db, () => {})
+    ws = new Workspace(db, () => {}, 'account-test')
     await ws.load()
     if (status !== 400) {
       await ws['sync']()
@@ -60,7 +60,7 @@ test('lost acknowledgements keep the exact pending operation', async (t) => {
   const note = { ...newNote(), blocks: [line('title', '仍待确认')] }
   const sent: Request[] = []
   const db = { save: async () => {}, uploads: async () => [] } as unknown as Store
-  const ws = new Workspace(db, () => {})
+  const ws = new Workspace(db, () => {}, 'account-test')
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
     sent.push(JSON.parse(String(init.body)))
     return Response.json({ error: 'gateway' }, { status: 502 })
