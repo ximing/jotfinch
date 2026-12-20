@@ -267,10 +267,15 @@ final class Sync {
                 repeat {
                     needsPass = false
                     while let op = try store.next() {
-                        let (saved, conflict) = try await service.send(op)
-                        try Task.checkCancellation()
-                        let ids = try store.acknowledge(op, server: saved, conflict: conflict)
-                        changed?(ids)
+                        do {
+                            let (saved, conflict) = try await service.send(op)
+                            try Task.checkCancellation()
+                            let ids = try store.acknowledge(op, server: saved, conflict: conflict)
+                            changed?(ids)
+                        } catch Failure.http(let code) where code == 400 || code == 413 {
+                            try Task.checkCancellation()
+                            try store.reject(op)
+                        }
                     }
                     var more = true
                     while more {
@@ -285,7 +290,9 @@ final class Sync {
                 } while needsPass
                 attempts = 0
                 online = true
-                statusChanged?((try store.next()) == nil ? "已同步" : "已存本机 · 待同步")
+                if try store.hasRejected() { statusChanged?("部分笔记过大或格式不兼容 · 修改后重试") }
+                else if try !store.pendingImages().isEmpty { statusChanged?("正文已同步 · 图片待上传") }
+                else { statusChanged?(try store.hasPending() ? "已存本机 · 待同步" : "已同步") }
                 syncPhotos()
             } catch {
                 if generation != epoch || Task.isCancelled { return }
@@ -341,6 +348,9 @@ final class Sync {
                     statusChanged?("图片待同步")
                     try? await Task.sleep(nanoseconds: 30_000_000_000)
                 } else if requested.isEmpty && ((try? store.pendingImages().isEmpty) ?? true) {
+                    if (try? store.hasRejected()) == false && (try? store.hasPending()) == false {
+                        statusChanged?("已同步")
+                    }
                     return
                 }
             } while !Task.isCancelled

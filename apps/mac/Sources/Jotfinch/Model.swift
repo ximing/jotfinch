@@ -79,6 +79,7 @@ struct Record: Codable, Equatable {
     var note: Note
     var base: Note?
     var frozen: PushOperation?
+    var rejected: Bool?
     var dirty: Bool { frozen != nil || note != base }
 }
 

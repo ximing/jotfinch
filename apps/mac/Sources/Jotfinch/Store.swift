@@ -115,7 +115,7 @@ final class Store {
         try run("INSERT OR REPLACE INTO notes VALUES (?,?,?,?,?,?,?,?,?,?)", [
             n.id, String(decoding: data, as: UTF8.self), n.title, n.summary, String(n.updatedAt),
             n.pinned ? "1":"0", n.deleted ? "1":"0", n.folder, n.lines.joined(separator: "\n"),
-            record.dirty ? "1":"0"
+            record.rejected == true ? "2" : (record.dirty ? "1" : "0")
         ])
     }
 
@@ -124,6 +124,23 @@ final class Store {
         let old = try record(note.id)
         if !note.hasContent && old == nil { return }
         try write(Record(note: note, base: old?.base, frozen: old?.frozen))
+    }
+
+    // 400/413 are definitive rejections. Keep the content visible and editable,
+    // but do not replay the same invalid payload ahead of every other note.
+    func reject(_ op: PushOperation) throws {
+        guard var row = try record(op.note.id), row.frozen == op else { return }
+        row.frozen = nil
+        row.rejected = row.note == op.note ? true : nil
+        try write(row)
+    }
+
+    func hasRejected() throws -> Bool {
+        try !run("SELECT 1 FROM notes WHERE dirty=2 LIMIT 1").isEmpty
+    }
+
+    func hasPending() throws -> Bool {
+        try !run("SELECT 1 FROM notes WHERE dirty=1 LIMIT 1").isEmpty
     }
 
     func next() throws -> PushOperation? {

@@ -251,6 +251,7 @@ final class BodyView: NSTextView {
     override func paste(_ sender: Any?) {
         guard isEditable, let value = NSPasteboard.general.string(forType: .string) else { return }
         let clean = value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\0", with: "")
         insertText(clean, replacementRange: selectedRange())
     }
 

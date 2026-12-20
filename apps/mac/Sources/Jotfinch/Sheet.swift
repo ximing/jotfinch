@@ -100,11 +100,13 @@ final class NoteSheet: Paper {
     func setStatus(_ value: String) { status.stringValue = value }
 
     func present(_ n: Note) {
-        if body.hasMarkedText() {
-            pendingRemote = n
-            return
-        }
         let changed = n.id != note.id
+        if body.hasMarkedText() {
+            if !changed { pendingRemote = n; return }
+            // Finish composing into the original document before switching notes.
+            body.unmarkText()
+        }
+        pendingRemote = nil
         if changed || n.blocks != body.blocks { body.load(n.blocks, reset: changed) }
         note = n
         updateToolbar()

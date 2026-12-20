@@ -55,6 +55,23 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(try store.cursor(), 13)
     }
 
+    func testRejectedPayloadDoesNotBlockOtherNotes() throws {
+        let store = try Store(at: folder)
+        var local = Note(blocks:[Block(runs:[Run(text:"暂时过大")])])
+        try store.save(local)
+        let op = try XCTUnwrap(store.next())
+        try store.reject(op)
+        XCTAssertTrue(try store.hasRejected())
+        XCTAssertNil(try store.next())
+        XCTAssertEqual(try store.record(local.id)?.note, local)
+        let other = Note(blocks:[Block(runs:[Run(text:"仍可同步")])])
+        try store.save(other)
+        XCTAssertEqual(try store.next()?.note.id, other.id)
+        local.blocks[0].runs = [Run(text:"精简")]
+        try store.save(local)
+        XCTAssertFalse(try store.hasRejected())
+    }
+
     func testRoundTripAndLocalOnly() throws {
         let store = try Store(at: folder)
         try store.save(Note())

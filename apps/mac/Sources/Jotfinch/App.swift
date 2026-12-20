@@ -138,7 +138,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if n.deleted && panels[id] != nil { desktop(n) }
             }
             let active = library.editor.note
-            library.reload(selectFirst:active.deleted != (library.filter == .trash))
+            let firstSync = !active.hasContent && active.rev == 0 && !library.editor.body.hasMarkedText()
+            library.reload(selectFirst:firstSync || active.deleted != (library.filter == .trash))
         } catch { fail(error) }
     }
 
