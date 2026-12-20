@@ -1,8 +1,18 @@
 # Jotfinch for Android
 
-仅支持运行 64 位 Android 8.0 及以上系统的 ARM64 设备（`arm64-v8a`）。首次打开即可离线编辑。点右上角「统一登录」，在系统浏览器完成身份验证并返回 Jotfinch。默认使用 Jotfinch 线上服务，也可指定兼容的 HTTPS 服务根地址。登录后点右上角云图标查看账号、暂停同步、切换账号或退出。
+仅支持运行 64 位 Android 8.0 及以上系统的 ARM64 设备（`arm64-v8a`）。首次打开即可离线编辑，跟随系统切换浅色和深色。点右上角四点菜单里的「统一登录」，在系统浏览器完成身份验证。登录后通过同一菜单中的「账号与同步」查看当前状态、暂停同步、切换账号或退出。默认使用 Jotfinch 线上服务，也可指定兼容的 HTTPS 服务根地址。
 
-首行默认标题，回车切换到正文。底栏可加粗、切换字号、插入清单与列表、导入不超过 10 MiB 的 JPEG、PNG、WebP 图片。长按列表项目可置顶、移动或放入最近删除。撤销与重做在当前编辑会话内可用。
+<p>
+  <img src="../../docs/screenshots/android-light.png" alt="备忘列表与搜索" width="260">
+  <img src="../../docs/screenshots/android-drawer.png" alt="文件夹侧栏" width="260">
+</p>
+
+## 备忘、待办和文件夹
+
+- 点底部中央的「＋」新建备忘。首行是标题，回车切换到正文。底栏支持加粗、三档字号、清单、有序和无序列表，以及不超过 10 MiB 的 JPEG、PNG、WebP 图片。当前编辑会话支持撤销与重做。
+- 从左侧边缘右滑或点左上角打开侧栏。可查看全部备忘、已置顶、最近删除，以及按名称分色的文件夹。点击遮罩、向左滑动或返回即可收起。
+- 在侧栏底部创建空文件夹，长按文件夹或点「编辑」重命名。长按备忘卡片可移动、置顶或放到最近删除。打开笔记后也可以从底栏移动。
+- 点顶部「待办」查看清单项。勾选会更新原备忘中的对应段落，点文字可定位到原文。在待办页点「＋」可直接新增一条带有清单项的备忘。
 
 ## 本机空间与个人空间
 
@@ -11,9 +21,11 @@
 - 登录使用系统浏览器和 PKCE S256。应用检查回调路径、一次性状态和有效期，再用短时票据交换会话。服务端需支持 `/api/auth/oidc/start`、`/api/auth/native-exchange`、`/api/auth/me`、`/api/auth/logout` 和 `jotfinch://auth/callback`。应用不接收统一登录密码或身份提供方令牌。
 - 会话过期后可以继续离线编辑，重新登录即可补传。退出时清除本机登录会话并尝试在服务端撤销，网络不可用时服务器会话可能要等到过期。
 
+未分类的备忘显示在「默认」中。文件夹名随备忘同步，重命名会修改该账号下未删除的成员并排队同步。空文件夹仅在当前设备和当前账号保留。待办为本机数据库里的清单索引，版本升级会保留旧备忘、待发记录和同步进度。
+
 ## 本机构建
 
-使用 JDK 17、Android SDK 35、NDK 28.2.13676358、CMake 3.22.1 和仓库自带 Gradle Wrapper，在本目录运行以下命令。
+使用 JDK 17、Android SDK 35、NDK 28.2.13676358、CMake 3.22.1 和仓库自带 Gradle Wrapper，在本目录运行以下命令。JVM 单测从仓库的 [公共富文本样本](../../docs/fixtures/rich-note.json) 加载测试数据，该样本不会进入应用包。
 
 ```sh
 sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
@@ -53,6 +65,12 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w plus.aimo.jotfinch.debug.test/pl
 
 ```sh
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e mode accounts plus.aimo.jotfinch.debug.test/plus.aimo.jotfinch.DeviceTests
+```
+
+同一调试包还可使用独立的本地模拟账号验证侧栏手势、新建和重命名空文件夹、移动备忘、搜索、勾选和新增待办、数据库迁移以及大字体布局。Android 12 及以上同时检查亮暗主题。可选参数 `-e screenshots yes` 在调试包私有目录保存合成数据的应用窗口截图。
+
+```sh
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e mode library plus.aimo.jotfinch.debug.test/plus.aimo.jotfinch.DeviceTests
 ```
 
 真实登录联调另需隔离测试服务和临时账号。调试版允许 HTTP 回环地址，可用 ADB reverse 转发端口。正式版仅接受 HTTPS。

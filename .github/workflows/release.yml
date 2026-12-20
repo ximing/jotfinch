@@ -118,6 +118,12 @@ jobs:
         with:
           persist-credentials: false
       - run: swift test
+      - name: Compile and verify the standalone WidgetKit development extension
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.version.outputs.name }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: ./scripts/build-widget.sh "$ARCH"
       - name: Build and prepare signing input
         env:
           ARCH: ${{ matrix.arch }}
@@ -347,6 +353,6 @@ jobs:
           set -euo pipefail
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Jotfinch $GITHUB_REF_NAME" --prerelease \
-            --notes "使用 Aimo 统一登录访问 https://jotfinch.aimo.plus ，支持多账号切换，各账号的离线资料与桌面便签相互隔离。本机资料保留在独立空间。Mac 使用 Jotfinch 固定自签证书，未经 Apple 公证，系统仍可能要求授权。Android APK 仅支持 arm64-v8a，使用正式密钥签名。自托管请下载 Web 和服务端部署包，安装前可使用 SHA256SUMS 核验文件。构建提交 $GITHUB_SHA。" \
+            --notes "Mac 与 Android 增加备忘和待办切换、文件夹管理及窄屏布局。Mac 在侧栏或文件菜单选择「添加桌面小组件」（⌘⌥W），可查看置顶备忘、勾选待办、切换小型或中型。关闭主窗口后可继续使用，退出应用后关闭。固定自签版本不提供 macOS 系统图库组件，未经 Apple 公证。Android APK 仅支持 arm64-v8a，使用正式密钥签名。网页版 https://jotfinch.aimo.plus 支持统一登录与离线编辑。自托管请下载 Web 和服务端部署包，安装前可使用 SHA256SUMS 核验文件。构建提交 $GITHUB_SHA。" \
             Jotfinch-Android.apk Jotfinch-macOS-arm64.dmg Jotfinch-macOS-x86_64.dmg \
             jotfinch-web.zip jotfinch-server.tar.gz SHA256SUMS

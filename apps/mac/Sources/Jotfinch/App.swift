@@ -8,6 +8,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private(set) var sync: Sync
     private(set) var profile: Profile?
     private(set) var scope = UUID()
+    private(set) lazy var desktopWidget = DesktopWidget(host:self)
+    private var widgetMenuItem: NSMenuItem?
+    var widgetActionTitle: String { desktopWidget.isVisible ? "隐藏桌面小组件" : "添加桌面小组件" }
+    private var pendingWidget: WidgetBridge.Action?
+    private var isolated: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["JF_DEMO_HOME"] != nil { return true }
+        #endif
+        return benchmarking
+    }
     private var login: LoginController?
     private var framePrefix: String {
         profile.map { "Jotfinch.Desktop." + $0.space + "." } ?? "Jotfinch.Desktop."
@@ -21,6 +31,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var failedSave = [String: Note]()
     private var restoring = false
     private var benchmarking = false
+    private var benchmarkWidget = false
     private var sheets: [NoteSheet] {
         var editors = [library.editor]
         for panel in panels.values {
@@ -48,7 +59,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         main.toolbarStyle = .unifiedCompact
         main.titleVisibility = .hidden
         main.backgroundColor = Ink.pane
-        main.minSize = NSSize(width:875,height:480)
+        main.minSize = NSSize(width:340,height:466)
         main.isReleasedWhenClosed = false
         if let saved = try? Profile.selected(in:root) {
             do {
@@ -59,19 +70,21 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             } catch { fail(error) }
         }
         main.center()
-        main.setFrameAutosaveName("Jotfinch.Library")
+        if !isolated { main.setFrameAutosaveName("Jotfinch.Library") }
         installLibrary()
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(wake),
                                                            name:NSWorkspace.didWakeNotification,object:nil)
         if benchmarking {
+            if benchmarkWidget { desktopWidget.show() }
             main.close()
-            print("Desktop benchmark ready")
+            print(benchmarkWidget ? "Widget benchmark ready" : "Desktop benchmark ready")
             fflush(stdout)
             return
         }
         main.makeKeyAndOrderFront(nil)
-        main.makeFirstResponder(library.editor.body)
+        if library.editorVisible { main.makeFirstResponder(library.editor.body) }
         NSApp.activate()
+        if let action = pendingWidget { pendingWidget = nil; runWidget(action) }
     }
 
     private func installLibrary(token: String? = nil) {
@@ -85,6 +98,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         restoring = false
+        if !benchmarking { desktopWidget.restore() }
+        widgetVisibilityChanged()
         sync.statusChanged = { [weak self] value in self?.showStatus(value) }
         sync.changed = { [weak self] ids in self?.received(ids) }
         sync.photoChanged = { [weak self] id in
@@ -98,6 +113,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
         panels.values.forEach { $0.restoreVisible() }
+        desktopWidget.restoreVisible()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -106,13 +122,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) { sync.wake() }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { panels.isEmpty }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { panels.isEmpty && !desktopWidget.isVisible }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        for (key,panel) in panels { panel.saveFrame(usingName:framePrefix + key) }
+        if !isolated { for (key,panel) in panels { panel.saveFrame(usingName:framePrefix + key) } }
         if !failedSave.isEmpty {
             for n in failedSave.values { do { try store.save(n) } catch { fail(error); return .terminateCancel } }
         }
+        desktopWidget.detach()
         return .terminateNow
     }
 
@@ -120,21 +137,25 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func showStatus(_ message: String) {
         status = message
+        if !benchmarking { desktopWidget.refresh() }
         for sheet in sheets {
             sheet.setStatus(failedSave[sheet.note.id] == nil ? message : "本机保存失败 · 请立即复制正文")
         }
     }
 
-    func save(_ n: Note, source: NoteSheet) {
-        guard source.scope == scope else { return }
+    func save(_ n: Note, source: NoteSheet? = nil) {
+        if let source, source.scope != scope { return }
         do {
             try store.save(n)
+            if !benchmarking { desktopWidget.refresh() }
             failedSave.removeValue(forKey:n.id)
             for editor in sheets where editor !== source && editor.note.id == n.id {
                 editor.present(n)
             }
             if n.deleted, panels[n.id] != nil { desktop(n) }
-            if source === library.editor && (n.deleted != (library.filter == .trash)) {
+            let current = library.editor.note.id == n.id
+            if current { library.saved(n) }
+            if current && (n.deleted != (library.filter == .trash)) {
                 library.reload(selectFirst:true)
             } else {
                 refresh?.invalidate()
@@ -158,8 +179,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 for editor in sheets where editor.note.id == id { editor.present(n) }
                 if n.deleted && panels[id] != nil { desktop(n) }
             }
+            desktopWidget.refresh()
             let active = library.editor.note
-            let firstSync = !active.hasContent && active.rev == 0 && !library.editor.body.hasMarkedText()
+            let firstSync = !library.creating && !active.hasContent && active.rev == 0 && !library.editor.body.hasMarkedText()
             library.reload(selectFirst:firstSync || active.deleted != (library.filter == .trash))
         } catch { fail(error) }
     }
@@ -177,7 +199,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func desktop(_ note: Note) {
         let id = note.id
         if let panel = panels.removeValue(forKey:id) {
-            panel.saveFrame(usingName:framePrefix + id)
+            if !isolated { panel.saveFrame(usingName:framePrefix + id) }
             panel.close()
         } else if note.hasContent && !note.deleted {
             let p = Sticky(contentRect:NSRect(x:0,y:0,width:335,height:310),
@@ -203,12 +225,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             editor.present(note)
             editor.setStatus(status)
             let key = framePrefix + id
-            if !p.setFrameUsingName(key), let screen = NSScreen.main?.visibleFrame {
+            if isolated || !p.setFrameUsingName(key), let screen = NSScreen.main?.visibleFrame {
                 let distance = CGFloat((panels.count-1) % 6) * 34
                 p.setFrameTopLeftPoint(NSPoint(x:screen.maxX - p.frame.width - 26 - distance,
                                               y:screen.maxY - 26 - distance))
             }
-            p.setFrameAutosaveName(key)
+            if !isolated { p.setFrameAutosaveName(key) }
             p.restoreVisible()
             p.orderFrontRegardless()
         }
@@ -217,6 +239,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             catch { fail(error) }
         }
         for sheet in sheets where sheet.note.id == id { sheet.updateToolbar() }
+        library.updateDesktop()
     }
 
     func float(_ note: Note) {
@@ -243,33 +266,183 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    func folderMenu(for editor: NoteSheet) -> NSMenu {
+    private func patchNote(_ id: String, change: (inout Note) -> Void) {
+        do {
+            for sheet in sheets where sheet.note.id == id && sheet.body.hasMarkedText() { sheet.body.unmarkText() }
+            guard var note = try store.record(id)?.note, failedSave[id] == nil else { return }
+            let before = note
+            change(&note)
+            guard note != before else { return }
+            note.updatedAt = nowMillis()
+            save(note)
+            library.reload()
+        } catch { fail(error) }
+    }
+
+    func toggleTask(_ id: String, block: String) {
+        if library.editor.note.id == id,
+           let index = library.editor.note.blocks.firstIndex(where:{ $0.id == block }) {
+            library.editor.body.toggle(index)
+            library.reload()
+        } else {
+            patchNote(id) { n in
+                guard !n.deleted, let i = n.blocks.firstIndex(where:{ $0.id == block && $0.type == .check }) else { return }
+                n.blocks[i].checked.toggle()
+            }
+        }
+    }
+
+    func desktopMenu() -> NSMenu {
         let menu = NSMenu()
-        for name in [""] + ((try? store.folders()) ?? []) {
-            menu.addItem(Choice(name.isEmpty ? "未分类":name,on:editor.note.folder == name) { [weak editor] in
-                editor?.update { $0.folder = name }
-            })
+        if library.editorVisible {
+            let n = library.editor.note
+            if !n.deleted, n.hasContent {
+                menu.addItem(Choice(panels[n.id] == nil ? "将当前备忘贴到桌面" : "从桌面移除当前备忘") { [weak self] in
+                    self?.library.editor.toggleDesktop()
+                })
+            }
+        }
+        if panels.isEmpty {
+            menu.addItem(NSMenuItem(title:"还没有桌面便签",action:nil,keyEquivalent:""))
+        } else {
+            menu.addItem(.separator())
+            for id in panels.keys.sorted() {
+                guard let sheet = panels[id]?.contentView as? NoteSheet else { continue }
+                let note = NSMenuItem(title:String(sheet.note.title.prefix(24)),action:nil,keyEquivalent:"")
+                let actions = NSMenu()
+                actions.addItem(Choice("在主窗口打开") { [weak self,weak sheet] in
+                    if let self, let sheet, sheet.scope == self.scope { self.reveal(sheet.note) }
+                })
+                actions.addItem(Choice("从桌面移除") { [weak self,weak sheet] in
+                    if let self, let sheet, sheet.scope == self.scope { self.desktop(sheet.note) }
+                })
+                note.submenu = actions
+                menu.addItem(note)
+            }
         }
         menu.addItem(.separator())
-        menu.addItem(Choice("新建文件夹…") { [weak editor] in
-            let alert = NSAlert()
-            alert.messageText = "移动到新文件夹"
-            let field = NSTextField(frame:NSRect(x:0,y:0,width:240,height:24))
-            field.placeholderString = "文件夹名称"
-            alert.accessoryView = field
-            alert.addButton(withTitle:"移动")
-            alert.addButton(withTitle:"取消")
-            alert.window.initialFirstResponder = field
-            if alert.runModal() == .alertFirstButtonReturn {
-                let name = field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
-                if !name.isEmpty { editor?.update { $0.folder = String(name.prefix(80)) } }
+        menu.addItem(Choice("新建桌面便签…") { [weak self] in self?.newDesktopNote() })
+        return menu
+    }
+
+    private func newDesktopNote() {
+        let alert = NSAlert()
+        alert.messageText = "新建桌面便签"
+        let field = NSTextField(frame:NSRect(x:0,y:0,width:250,height:26))
+        field.placeholderString = "输入第一行内容"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle:"贴到桌面")
+        alert.addButton(withTitle:"取消")
+        let current = scope
+        guard alert.runModal() == .alertFirstButtonReturn, current == scope else { return }
+        let text = field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let note = Note(folder:library.filter.editableName ?? "",blocks:[Block(type:.title,runs:[Run(text:text)]),Block()])
+        save(note)
+        if failedSave[note.id] == nil { desktop(note); reveal(note) }
+    }
+
+    func noteMenu(id: String) -> NSMenu? {
+        guard let note = try? store.record(id)?.note else { return nil }
+        let menu = NSMenu()
+        let current = scope
+        menu.addItem(Choice("在新窗口打开") { [weak self] in
+            guard let self, self.scope == current, let n = try? self.store.record(id)?.note else { return }
+            self.float(n)
+        })
+        if !note.deleted {
+            menu.addItem(Choice(note.pinned ? "取消置顶" : "置顶") { [weak self] in
+                if let self, self.scope == current { self.patchNote(id) { $0.pinned.toggle() } }
+            })
+            menu.addItem(Choice(panels[id] == nil ? "贴到桌面" : "从桌面移除") { [weak self] in
+                guard let self, self.scope == current, let n = try? self.store.record(id)?.note else { return }
+                self.desktop(n)
+            })
+            let move = NSMenuItem(title:"移动到",action:nil,keyEquivalent:"")
+            move.submenu = folderMenu(current:note.folder) { [weak self] name in
+                guard let self, self.scope == current else { return }
+                self.patchNote(id) { if !$0.deleted { $0.folder = name } }
             }
+            menu.addItem(move)
+        }
+        menu.addItem(.separator())
+        menu.addItem(Choice(note.deleted ? "恢复" : "移至最近删除") { [weak self] in
+            if let self, self.scope == current { self.patchNote(id) { $0.deleted = !note.deleted } }
         })
         return menu
     }
 
+    func folderMenu(for editor: NoteSheet) -> NSMenu {
+        folderMenu(current:editor.note.folder) { [weak editor] name in
+            guard let editor, !editor.note.deleted else { return }
+            editor.update { $0.folder = name }
+        }
+    }
+
+    private func folderMenu(current: String, move: @escaping (String) -> Void) -> NSMenu {
+        let menu = NSMenu()
+        for name in [""] + ((try? store.folders()) ?? []) {
+            menu.addItem(Choice(Folder.named(name).name,on:current == name) {
+                if current != name { move(name) }
+            })
+        }
+        menu.addItem(.separator())
+        menu.addItem(Choice("新建文件夹…") { [weak self] in
+            if let name = self?.promptFolder() { move(name) }
+        })
+        return menu
+    }
+
+    func promptFolder(renaming original: String? = nil) -> String? {
+        let current = scope
+        let alert = NSAlert()
+        alert.messageText = original == nil ? "新建文件夹" : "重命名文件夹"
+        let field = NSTextField(frame:NSRect(x:0,y:0,width:264,height:26))
+        field.placeholderString = "文件夹名称"
+        field.stringValue = original ?? ""
+        alert.accessoryView = field
+        alert.addButton(withTitle:original == nil ? "新建" : "重命名")
+        alert.addButton(withTitle:"取消")
+        alert.window.initialFirstResponder = field
+        while alert.runModal() == .alertFirstButtonReturn, current == scope {
+            do {
+                if let original {
+                    if original == field.stringValue { return nil }
+                    for sheet in sheets where sheet.body.hasMarkedText() { sheet.body.unmarkText() }
+                    guard failedSave.isEmpty else { throw Failure.storage("请先处理未保存的本机更改") }
+                    let result = try store.renameFolder(original,to:field.stringValue)
+                    for sheet in sheets where result.changed.contains(sheet.note.id) {
+                        if let note = try store.record(sheet.note.id)?.note { sheet.present(note) }
+                    }
+                    if !result.changed.isEmpty { sync.saved(immediate:true); desktopWidget.refresh() }
+                    return result.name
+                }
+                return try store.createFolder(field.stringValue)
+            } catch let error as FolderError {
+                alert.informativeText = error.localizedDescription
+            } catch { fail(error); return nil }
+        }
+        return nil
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
-        if let url = urls.first(where: { $0.scheme == "jotfinch" }) { login?.accept(url) }
+        for url in urls where url.scheme == "jotfinch" {
+            if let action = WidgetBridge.action(for:url) {
+                if library == nil { pendingWidget = action }
+                else { runWidget(action) }
+            } else { login?.accept(url) }
+        }
+    }
+
+    private func runWidget(_ action: WidgetBridge.Action) {
+        main.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+        switch action {
+        case .newNote: library.new()
+        case .newChecklist: library.new(checklist:true)
+        case .openList: library.showTasks(false); library.select(.all)
+        }
     }
 
     private func switchProfile(_ next: Profile?, token: String? = nil) throws {
@@ -282,9 +455,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         try Profile.select(next,in:root)
         refresh?.invalidate()
         let previous = sync.retire()
+        desktopWidget.detach()
         scope = UUID()
         for (key,panel) in panels {
-            panel.saveFrame(usingName:framePrefix + key)
+            if !isolated { panel.saveFrame(usingName:framePrefix + key) }
             panel.setFrameAutosaveName("")
             panel.close()
         }
@@ -299,8 +473,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         status = "已存本机"
         installLibrary(token:token)
         main.makeKeyAndOrderFront(nil)
-        main.makeFirstResponder(library.editor.body)
+        if library.editorVisible { main.makeFirstResponder(library.editor.body) }
         NSApp.activate()
+        if let action = pendingWidget { pendingWidget = nil; runWidget(action) }
         if let prior, prior.credential != next?.credential {
             do { try Credentials.update(prior.credential,key:nil) }
             catch { fail(error) }
@@ -378,11 +553,19 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private var active: NoteSheet? {
         if let sheet = NSApp.keyWindow?.contentView as? NoteSheet { return sheet }
-        if NSApp.keyWindow === main { return library.editor }
+        if NSApp.keyWindow === main, library.editorVisible { return library.editor }
         return nil
     }
 
+    @objc func toggleWidget() { desktopWidget.toggle() }
+    func widgetVisibilityChanged() {
+        widgetMenuItem?.title = widgetActionTitle
+        library?.updateDesktop()
+    }
+    @objc func newChecklist() { main.makeKeyAndOrderFront(nil); library.new(checklist:true) }
     @objc func newNote() { main.makeKeyAndOrderFront(nil); library.new() }
+    @objc func newFolder() { main.makeKeyAndOrderFront(nil); library.makeFolder() }
+    @objc func back() { library.back() }
     @objc func search() { main.makeKeyAndOrderFront(nil); library.focusSearch() }
     @objc func toggleDesktop() { active?.toggleDesktop() }
     @objc func boldSelection() { active?.body.mark() }
@@ -413,6 +596,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         app.addItem(withTitle:"退出 Jotfinch",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         let file = group("文件")
         own(file,"新建备忘录",#selector(newNote),"n")
+        own(file,"新建待办",#selector(newChecklist),"n",modifiers:[.command,.option])
+        own(file,"新建文件夹…",#selector(newFolder),"n",modifiers:[.command,.shift])
+        own(file,"返回列表",#selector(back),"[")
+        own(file,"添加桌面小组件",#selector(toggleWidget),"w",modifiers:[.command,.option])
+        widgetMenuItem = file.items.last
         own(file,"切换桌面便签",#selector(toggleDesktop),"d",modifiers:[.command,.shift])
         file.addItem(withTitle:"关闭窗口",action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
         let edit = group("编辑")
@@ -438,11 +626,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 #if DEBUG
 extension App {
     func preparePreview() throws {
+        NSApp.appearance = NSAppearance(named:.aqua)
         if try store.summaries().isEmpty {
+            try store.createFolder("风景")
+            try store.createFolder("旅行")
             for (i,data) in [
                 ("周末购物清单","生活","鸡蛋"),("下周的三件事","工作","开一次短会，确认上线时间"),
-                ("旅行带什么","生活","相机、备用电池、充电线"),("书摘","灵感","让每件东西都有自己的地方。"),
-                ("给窗台的花换盆","生活","去花市看看素色的陶盆")
+                ("旅行带什么","旅行","相机、备用电池、充电线"),("书摘","灵感","让每件东西都有自己的地方。"),
+                ("给窗台的花换盆","生活","去花市看看素色的陶盆"),
+                ("日落前去骑车","","沿河到公园，返程走石桥"),
+                ("柠檬气泡水","食谱","薄荷叶和青柠各少许"),
+                ("半日徒步","旅行","山顶的观景台适合看日出"),
+                ("换季收纳","","准备两个宽口储物箱")
             ].enumerated() {
                 var n = Note(updatedAt:nowMillis() - Int64(i*3_600_000),folder:data.1,pinned:i==0,
                              blocks:[Block(type:.title,runs:[Run(text:data.0)]),Block(runs:[Run(text:data.2)])])
@@ -453,6 +648,7 @@ extension App {
                     n.blocks.append(Block(type:.check,runs:[Run(text:"咖啡豆")]))
                     n.blocks.append(Block(type:.check,runs:[Run(text:"全麦面包")]))
                 }
+                if i == 1 || i == 4 { n.blocks[1].type = .check }
                 try store.save(n)
             }
         }
@@ -471,8 +667,36 @@ extension App {
                 try? data.write(to:URL(fileURLWithPath:prefix + name + ".png"))
             }
         }
-        save(main.contentView,"-main")
+        func resize(_ width: CGFloat) {
+            main.setContentSize(NSSize(width:width,height:722))
+            main.contentView?.needsLayout = true
+            main.contentView?.layoutSubtreeIfNeeded()
+        }
+        main.makeFirstResponder(nil)
+        resize(1170)
+        save(main.contentView,"-wide")
+        resize(770)
+        save(main.contentView,"-medium")
+        resize(386)
+        save(main.contentView,"-narrow")
+        library.setDrawer(true)
+        save(main.contentView,"-drawer")
+        library.setDrawer(false)
+        library.showTasks(true)
+        save(main.contentView,"-tasks")
+        library.showTasks(false)
+        library.items.scrollRowToVisible(library.items.numberOfRows-1)
+        save(main.contentView,"-bottom")
+        library.reveal(note)
+        resize(340)
+        save(main.contentView,"-editor")
+        desktopWidget.show()
         main.close()
+        save(desktopWidget.panel?.contentView,"-widget")
+        desktopWidget.setTasks(true)
+        save(desktopWidget.panel?.contentView,"-widget-tasks")
+        desktopWidget.setCompact(true)
+        save(desktopWidget.panel?.contentView,"-widget-small")
         if let sticky = panels[note.id]?.contentView as? NoteSheet {
             sticky.body.toggle(2)
             save(sticky,"-desktop")
@@ -483,8 +707,9 @@ extension App {
 #endif
 
 extension App {
-    func prepareBenchmark() throws {
+    func prepareBenchmark(widget: Bool = false) throws {
         benchmarking = true
+        benchmarkWidget = widget
         let sample = String(repeating:"几行笔记。 Morning walk, 07:30. ",count:56)
         for i in 1...999 {
             let n = Note(blocks:[Block(type:.title,runs:[Run(text:"样例备忘录 #"+String(i))]),Block(runs:[Run(text:sample)])])
@@ -493,6 +718,6 @@ extension App {
         let card = Note(pinned:true,blocks:[Block(type:.title,runs:[Run(text:"清单")])] +
                         (1...20).map { Block(type:.check,runs:[Run(text:"事项 " + String($0))]) })
         try store.save(card)
-        try store.setMetadata(card.id,for:"desktop")
+        if !widget { try store.setMetadata(card.id,for:"desktop") }
     }
 }

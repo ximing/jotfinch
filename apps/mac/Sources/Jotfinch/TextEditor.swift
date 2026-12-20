@@ -297,6 +297,14 @@ final class BodyView: NSTextView {
         finish(prev, selection: NSRange(location: NSMaxRange(start)+3,length:0))
     }
 
+    func focusBlock(_ id: String) {
+        guard let index = blocks.firstIndex(where:{ $0.id == id }), !hasMarkedText() else { return }
+        let ranges = lineRanges()
+        guard ranges.indices.contains(index) else { return }
+        setSelectedRange(NSRange(location:ranges[index].location,length:0))
+        scrollRangeToVisible(ranges[index])
+    }
+
     func toggle(_ i: Int) {
         guard isEditable, !hasMarkedText(), i < blocks.count, blocks[i].type == .check else { return }
         let prev = draft

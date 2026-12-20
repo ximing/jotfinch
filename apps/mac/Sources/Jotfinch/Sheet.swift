@@ -9,10 +9,16 @@ final class NoteSheet: Paper {
     private let placeholder = label("写下第一行…", 25, Ink.muted, weight: .medium)
     private let actions = NSStackView()
     private let compact: Bool
-    private let host: App
+    private unowned let host: App
     let scope: UUID
     var note: Note
     private var pendingRemote: Note?
+    var goBack: (() -> Void)?
+    var showsBack = false { didSet { if oldValue != showsBack { needsLayout = true } } }
+    private lazy var back = Tool("chevron.left","返回列表") { [weak self] _ in self?.goBack?() }
+    private lazy var attach = Pill("贴到桌面",symbol:"rectangle.on.rectangle") { [weak self] _ in
+        self?.toggleDesktop()
+    }
     private lazy var pin = Tool("pin","置顶") { [weak self] _ in self?.update { $0.pinned.toggle() } }
     private lazy var desk = Tool("rectangle.on.rectangle","贴到桌面") { [weak self] _ in self?.toggleDesktop() }
     private lazy var trash = Tool("trash","移至最近删除") { [weak self] _ in self?.update { $0.deleted.toggle() } }
@@ -52,7 +58,13 @@ final class NoteSheet: Paper {
                 self.host.reveal(self.note)
             })
         }
-        actions.addArrangedSubview(desk)
+        if compact { actions.addArrangedSubview(desk) }
+        else {
+            addSubview(back)
+            addSubview(attach)
+            attach.tint = Ink.select
+            attach.contentTintColor = Ink.honey
+        }
         if !compact { actions.addArrangedSubview(trash) }
         addSubview(actions)
         body.onChange = { [weak self] blocks in self?.update { $0.blocks = blocks } }
@@ -80,10 +92,25 @@ final class NoteSheet: Paper {
         let inset: CGFloat = compact ? 12 : 22
         let width = actions.fittingSize.width
         actions.frame = NSRect(x: bounds.width-inset-width, y: bounds.height - header + (header-30)/2, width: width, height: 30)
-        let timeWidth = max(0, bounds.width - 3*inset - width)
-        stamp.frame = NSRect(x: inset, y: bounds.height - header + (header-18)/2, width: timeWidth, height:18)
-        scroll.frame = NSRect(x: 0, y: 29, width: bounds.width, height: max(0, bounds.height-header-29))
-        status.frame = NSRect(x:inset,y:8,width:bounds.width - 2*inset,height:15)
+        let leading = showsBack ? 46 : inset
+        let footer: CGFloat = compact ? 29 : 48
+        if !compact {
+            back.isHidden = !showsBack
+            back.frame = NSRect(x:8,y:bounds.height-header+(header-30)/2,width:30,height:30)
+            attach.frame = NSRect(x:bounds.width-134,y:9,width:118,height:31)
+        }
+        let timeWidth = max(0,bounds.width-leading-width-inset-5)
+        stamp.isHidden = timeWidth < 94 && !compact
+        stamp.frame = NSRect(x:leading, y: bounds.height - header + (header-18)/2, width: timeWidth, height:18)
+        scroll.frame = NSRect(x:0,y:footer,width:bounds.width,height:max(0,bounds.height-header-footer))
+        // NSTextView starts at a nonzero intrinsic width while its clip view
+        // is still zero-sized. Fit it explicitly on every column transition.
+        let clip = scroll.contentView
+        if clip.bounds.width > 0, body.frame.width != clip.bounds.width {
+            body.setFrameSize(NSSize(width:clip.bounds.width,height:body.frame.height))
+        }
+        if clip.bounds.minX != 0 { clip.scroll(to:NSPoint(x:0,y:clip.bounds.minY)) }
+        status.frame = NSRect(x:inset,y:(footer-16)/2,width:max(0,bounds.width-inset-(compact ? inset : 144)),height:16)
         placeholder.frame = NSRect(x: body.textContainerInset.width+5, y:scroll.frame.maxY - (compact ? 34:50), width:bounds.width-80,height:compact ? 24 : 32)
     }
 
@@ -126,11 +153,19 @@ final class NoteSheet: Paper {
         desk.contentTintColor = onDesk ? Ink.honey : Ink.text
         desk.image = icon(compact ? "xmark" : (onDesk ? "rectangle.on.rectangle.fill" : "rectangle.on.rectangle"))
         desk.toolTip = onDesk ? "从桌面移除" : "贴到桌面"
+        if !compact {
+            attach.title = onDesk ? "  从桌面移除" : "  贴到桌面"
+            attach.image = icon(onDesk ? "rectangle.on.rectangle.fill" : "rectangle.on.rectangle",size:14)
+            attach.isEnabled = !note.deleted && note.hasContent
+        }
         for case let tool as Tool in actions.arrangedSubviews {
             tool.isEnabled = !note.deleted || tool === trash
         }
         if !note.hasContent && note.rev == 0 { pin.isEnabled = false; trash.isEnabled = false; desk.isEnabled = false }
-        placeholder.isHidden = !(body.string.isEmpty && body.blocks.first?.type == .title)
+        let task = body.blocks.first?.type == .check
+        placeholder.stringValue = task ? "输入待办…" : "写下第一行…"
+        placeholder.font = .systemFont(ofSize:task ? (compact ? 14 : 16) : (compact ? 18 : 25),weight:.medium)
+        placeholder.isHidden = !body.string.isEmpty || !(task || body.blocks.first?.type == .title)
     }
 
     func update(_ edit: (inout Note) -> Void) {

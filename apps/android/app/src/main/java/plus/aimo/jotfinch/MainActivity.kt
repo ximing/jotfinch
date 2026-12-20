@@ -17,7 +17,7 @@ import java.util.*
 class MainActivity : Activity(), Observer {
     private val app get() = application as FinchApp
     private lateinit var root: FrameLayout
-    private lateinit var state: TextView
+    private var state: TextView? = null
     private var note: Note? = null
     private var renderedScope = ""
     private var accountPanel: AlertDialog? = null
@@ -27,16 +27,13 @@ class MainActivity : Activity(), Observer {
     private var outstanding = 0
     private var failed = false
     private var generation = 0
-    private var group: String? = null
-    private var trash = false
-    private var query = ""
+    private var filter = LibraryFilter()
     private var folders = listOf<String>()
-    private var list: ListView? = null
+    private var page: LibraryPage? = null
     private var first = 0
     private var top = 0
-    private lateinit var filters: LinearLayout
-    private lateinit var empty: TextView
-    private val adapter by lazy { NoteAdapter(this, ::actions) { open(it) } }
+    private var panel: AlertDialog? = null
+    private val adapter by lazy { NoteAdapter(this, ::actions, { open(it.id, blockId = it.blockId) }, ::checkTask) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -55,12 +52,16 @@ class MainActivity : Activity(), Observer {
         }
         renderedScope = app.space.id
         val restored = savedInstanceState?.takeIf { it.getString("space")==renderedScope }
-        group = restored?.getString("group")
-        trash = restored?.getBoolean("trash") ?: false
-        query = restored?.getString("query") ?: ""
+        filter = LibraryFilter(
+            Section.entries.firstOrNull { it.name == restored?.getString("section") } ?: Section.ALL,
+            restored?.getString("folder"),
+            restored?.getBoolean("tasks") ?: false,
+            restored?.getString("query").orEmpty()
+        )
         first = restored?.getInt("first") ?: 0
         top = restored?.getInt("top") ?: 0
         home()
+        if (restored?.getBoolean("drawer") == true) page?.drawer(true, false)
         restored?.getString("id")?.let { open(it, restored.getInt("caret")) }
         receiveLogin(intent)
     }
@@ -80,11 +81,13 @@ class MainActivity : Activity(), Observer {
         outState.putString("space",renderedScope)
         outState.putString("id",note?.id)
         outState.putInt("caret",editor?.selectionStart ?: 0)
-        outState.putString("group",group)
-        outState.putBoolean("trash",trash)
-        outState.putString("query",query)
-        outState.putInt("first",list?.firstVisiblePosition ?: first)
-        outState.putInt("top",list?.getChildAt(0)?.top ?: top)
+        outState.putString("folder",filter.folder)
+        outState.putString("section",filter.section.name)
+        outState.putBoolean("tasks",filter.tasks)
+        outState.putBoolean("drawer",page?.drawerOpen == true)
+        outState.putString("query",filter.query)
+        outState.putInt("first",page?.list?.firstVisiblePosition ?: first)
+        outState.putInt("top",page?.list?.getChildAt(0)?.top ?: top)
     }
     override fun onStart() {
         super.onStart()
@@ -98,11 +101,11 @@ class MainActivity : Activity(), Observer {
         accountPanel?.dismiss()
         accountPanel = null
         pickedFor = null
-        group = null
-        trash = false
+        panel?.dismiss()
+        panel = null
+        filter = LibraryFilter()
         first = 0
         top = 0
-        query = ""
         folders = emptyList()
         failed = false
         outstanding = 0
@@ -116,8 +119,9 @@ class MainActivity : Activity(), Observer {
         when {
             failed -> toast("尚未保存，请复制内容或重试")
             editor != null -> home()
-            query.isNotEmpty() -> { query = ""; home() }
-            group != null || trash -> { group = null;trash=false;home() }
+            page?.drawerOpen == true -> page?.drawer(false)
+            filter.query.isNotEmpty() -> select(filter.copy(query = ""))
+            filter != LibraryFilter() -> select(LibraryFilter())
             else -> finish()
         }
     }
@@ -126,7 +130,7 @@ class MainActivity : Activity(), Observer {
     private fun hideKeyboard() = getSystemService(InputMethodManager::class.java)
         .hideSoftInputFromWindow(root.windowToken,0)
     private fun syncText():TextView {
-        state = label("",13f,dim).one().apply {
+        val label = label("",13f,dim).one().apply {
             gravity=Gravity.CENTER
             pad(8)
             background=tap()
@@ -134,11 +138,12 @@ class MainActivity : Activity(), Observer {
             maxWidth=dp(145)
             contentDescription=if (app.space.account==null) "统一登录" else "账号与同步"
         }
+        state = label
         onSyncStatus(app.status)
-        return state
+        return label
     }
     override fun onSyncStatus(status: String) {
-        if (!::state.isInitialized) return
+        val state = state ?: return
         state.text = when {
             failed -> "保存失败 · 请复制"
             outstanding > 0 -> "正在保存…"
@@ -159,120 +164,98 @@ class MainActivity : Activity(), Observer {
         if (failed) { toast("本机写入失败，请先复制内容"); return }
         hideKeyboard()
         generation++
-        editor=null
-        note=null
+        editor = null
+        note = null
+        state = null
         root.removeAllViews()
-        val screen = column()
-        val header = row().apply {
-            pad(19,7)
-            val user=app.space.account
-            item(column().apply {
-                item(label("备忘录",30f,ink,true),MATCH)
-                item(label(user?.let { it.name.ifBlank { it.email } } ?: "本机空间",12f,dim).one(),MATCH)
-            },0,62,1f)
-            item(syncText(),WRAP,44)
-            item(icon(Glyph.CLOUD,"同步设置",accent) { settings() },42,44)
-        }
-        val search = row().apply {
-            background=shape(muted)
-            pad(12)
-            item(GlyphView(this@MainActivity,Glyph.SEARCH,dim,20),24,36)
-            item(EditText(this@MainActivity).apply {
-                setSingleLine()
-                setHintTextColor(dim)
-                setTextColor(ink)
-                textSize=16f
-                hint="搜索笔记和文件夹"
-                setText(query)
-                setBackgroundColor(Color.TRANSPARENT)
-                pad(8)
-                addTextChangedListener(object : TextWatcher {
-                    override fun beforeTextChanged(s:CharSequence,start:Int,count:Int,after:Int) {}
-                    override fun onTextChanged(s:CharSequence,start:Int,before:Int,count:Int) {
-                        query=s.toString()
-                        first=0
-                        refresh(true)
-                    }
-                    override fun afterTextChanged(s:Editable) {}
-                })
-                setOnEditorActionListener { _,_,_-> hideKeyboard();true }
-            },0,45,1f)
-        }
-        screen.item(header,MATCH)
-        screen.item(column().apply { pad(18);item(search,MATCH) },MATCH)
-        filters=row().apply { pad(18,13) }
-        screen.item(strip(filters),MATCH)
-        val view = ListView(this).apply {
-            divider = null
-            isVerticalScrollBarEnabled = false
-            setPadding(dp(17),0,dp(17),dp(104))
-            clipToPadding=false
-            adapter = this@MainActivity.adapter
-            setSelector(android.R.color.transparent)
-        }
-        list=view
-        val frame=FrameLayout(this)
-        empty=label("",16f,dim).apply {
-            gravity=Gravity.CENTER
-            setLineSpacing(dp(8).toFloat(),1f)
-        }
-        frame.addView(empty)
-        frame.addView(view)
-        view.emptyView=empty
-        screen.item(frame,MATCH,0,1f)
-        root.addView(screen)
-        val compose = icon(Glyph.WRITE,"新建备忘录",Color.rgb(54,40,12),27) {
-            openEditor(Note(folder=group.orEmpty()),false)
-        }.apply {
-            background=tap(Color.rgb(255,199,71),29)
-            elevation=dp(5).toFloat()
-        }
-        root.addView(compose,FrameLayout.LayoutParams(dp(58),dp(58),Gravity.BOTTOM or Gravity.END).apply {
-            bottomMargin=dp(22);marginEnd=dp(22)
-        })
+        adapter.show(emptyList())
+        val library = LibraryPage(this, adapter, filter, ::select, ::libraryMenu, ::compose,
+            { folderDialog() }, ::renameFolder, { hideKeyboard() })
+        page = library
+        root.addView(library)
         refresh(true)
         app.trigger()
     }
 
-    private fun refresh(restore: Boolean = false) {
-        val seq=++generation
-        val needle=query.trim()
-        val filter=group
-        val deleted=trash
-        app.io({ dao.folders() to dao.list(deleted,filter,needle) }) { (groups,data) ->
-            if (generation != seq || list == null || isDestroyed) return@io
-            folders=groups
-            filters.removeAllViews()
-            fun add(title:String,value:String?,bin:Boolean=false) {
-                val active=trash==bin && group==value
-                filters.item(chip(title,active) {
-                    group=value;trash=bin;first=0;top=0
-                    refresh(true)
-                })
-                filters.item(Space(this),8)
+    private fun libraryMenu(anchor: View) {
+        val account = if (app.space.account == null) "统一登录" else "账号与同步"
+        menu(anchor, listOf(account, "新建文件夹", "搜索")) {
+            when (it) {
+                0 -> settings()
+                1 -> folderDialog()
+                2 -> page?.focusSearch()
             }
-            add("全部",null)
-            groups.forEach { add(it,it) }
-            add("未分类","")
-            add("最近删除",null,true)
-            empty.text = when {
-                query.isNotBlank() -> "没有找到匹配的笔记"
-                trash -> "最近删除为空"
-                else -> "从一条备忘录开始\n点右下角，随手记下想法"
-            }
-            adapter.show(data)
-            if (restore) list?.setSelectionFromTop(first,top)
         }
     }
 
-    private fun open(id:String,caret:Int=0) {
-        app.io({ dao.get(id)?.let { Note.read(it.body) } }) {
-            if (it != null && !isDestroyed) openEditor(it,true,caret)
+    private fun select(next: LibraryFilter) {
+        first = 0
+        top = 0
+        filter = next
+        page?.update(next)
+        refresh(true)
+    }
+
+    private var restorePosition = false
+    private fun refresh(restore: Boolean = false) {
+        val target = page ?: return
+        val seq = ++generation
+        val active = filter
+        restorePosition = restorePosition || restore
+        app.io({ dao.library(active) }) { data ->
+            if (generation != seq || page !== target || isDestroyed) return@io
+            folders = data.folders.keys.filter { it.isNotEmpty() }
+            if (active.folder != null && active.folder !in data.folders) {
+                select(active.copy(folder = null))
+                return@io
+            }
+            target.show(data)
+            if (restorePosition) target.list.setSelectionFromTop(first, top)
+            restorePosition = false
         }
     }
+
+    private fun compose() {
+        if (filter.trash) return
+        val blank = Note(folder = filter.folder.orEmpty(), pinned = filter.pinned)
+        if (!filter.tasks) {
+            openEditor(blank, false)
+            return
+        }
+        prompt("新建待办", "待办内容", "", "添加") { value ->
+            if (value.isBlank()) return@prompt "请输入待办内容"
+            if (filter.query.isNotEmpty()) select(filter.copy(query = ""))
+            val task = Block(type = "check", runs = listOf(Run(value)))
+            save(blank, blank.copy(blocks = listOf(task)))
+            null
+        }
+    }
+
+    private fun checkTask(row: Preview) {
+        val blockId = row.blockId ?: return
+        app.io({ dao.checkTask(row.id, blockId, !row.checked) }) { found ->
+            if (!found) toast("原待办已更改")
+            refresh()
+            app.trigger(true)
+        }
+    }
+
+    private fun open(id: String, caret: Int = 0, blockId: String? = null) {
+        val source = page
+        app.io({ dao.get(id)?.let { Note.read(it.body) } }) { entry ->
+            if (entry == null || isDestroyed || page !== source) return@io
+            val index = entry.blocks.indexOfFirst { it.id == blockId }
+            openEditor(entry, true, if (index < 0) caret else entry.blocks.start(index))
+            if (index >= 0) editor?.apply {
+                post { if (this === editor) bringPointIntoView(selectionStart) }
+            }
+        }
+    }
+
     private fun openEditor(initial:Note,existing:Boolean,caret:Int=0) {
-        list?.let { first=it.firstVisiblePosition;top=it.getChildAt(0)?.top ?: 0 }
-        list=null
+        page?.list?.let { first=it.firstVisiblePosition;top=it.getChildAt(0)?.top ?: 0 }
+        page=null
+        hideKeyboard()
         generation++
         note=initial
         persisted=existing
@@ -359,7 +342,7 @@ class MainActivity : Activity(), Observer {
                 if (current.blocks != stored.blocks) editor?.load(stored.blocks)
             }
             if (leave && note?.id == old.id) home()
-            else if (list != null) refresh()
+            else if (page != null) refresh()
             app.trigger(true)
         }
     }
@@ -367,7 +350,7 @@ class MainActivity : Activity(), Observer {
     override fun onChange(copies:Map<String,String>,media:Boolean) {
         if (copies.isNotEmpty()) toast("两个版本均已保留，请查看冲突副本")
         val current=note
-        if (current == null) { if(list != null) refresh();return }
+        if (current == null) { if(page != null) refresh();return }
         if (media) editor?.imagesUpdated()
         val id=copies[current.id] ?: current.id
         app.io({ dao.get(id)?.let { Note.read(it.body) } }) { newer ->
@@ -407,7 +390,7 @@ class MainActivity : Activity(), Observer {
             val options=if(n.deleted) arrayOf("恢复笔记") else
                 arrayOf(if(n.pinned) "取消置顶" else "置顶","移到文件夹","移到最近删除")
             val owner=app.space
-            AlertDialog.Builder(this).setItems(options) { _, index ->
+            panel = AlertDialog.Builder(this).setItems(options) { _, index ->
                 if (owner !== app.space) return@setItems
                 when {
                     n.deleted -> save(n,n.copy(deleted=false),true)
@@ -422,19 +405,76 @@ class MainActivity : Activity(), Observer {
         else app.io({ dao.get(id)?.let { Note.read(it.body) } }) { it?.let(::show) }
     }
 
-    private fun move(n:Note) {
-        val owner=app.space
-        val names=listOf("新建文件夹…","未分类")+folders
-        AlertDialog.Builder(this).setTitle("移到文件夹").setItems(names.toTypedArray()) { _,i ->
-            if (owner !== app.space) return@setItems
-            if (i==0) {
-                val input=EditText(this).apply { setSingleLine();hint="文件夹名称";filters=arrayOf(InputFilter.LengthFilter(60)) }
-                AlertDialog.Builder(this).setTitle("新建文件夹").setView(input).setPositiveButton("保存") { _,_ ->
-                    if (owner !== app.space) return@setPositiveButton
-                    input.text.toString().trim().takeIf { it.isNotEmpty() }?.let { save(n,n.copy(folder=it)) }
-                }.setNegativeButton("取消",null).show()
-            } else save(n,n.copy(folder=if (i==1) "" else names[i]))
+    private fun move(n: Note) {
+        val owner = app.space
+        app.io({ dao.folders() }) { available ->
+            folders = available
+            val names = listOf("新建文件夹…", DEFAULT_FOLDER) + available
+            panel = AlertDialog.Builder(this).setTitle("移到文件夹").setItems(names.toTypedArray()) { _, index ->
+                if (owner !== app.space) return@setItems
+                when (index) {
+                    0 -> folderDialog(move = n)
+                    1 -> save(n, n.copy(folder = ""))
+                    else -> save(n, n.copy(folder = names[index]))
+                }
+            }.show()
+        }
+    }
+
+    private fun renameFolder(name: String?) {
+        if (name != null) { folderDialog(previous = name); return }
+        val options = folders.toTypedArray()
+        val owner = app.space
+        panel = AlertDialog.Builder(this).setTitle("选择要重命名的文件夹").setItems(options) { _, index ->
+            if (owner === app.space) folderDialog(previous = options[index])
         }.show()
+    }
+
+    private fun folderDialog(previous: String? = null, move: Note? = null) {
+        prompt(if (previous == null) "新建文件夹" else "重命名文件夹", "文件夹名称",
+            previous.orEmpty(), if (previous == null) "创建" else "保存") { name ->
+            folderError(name, folders)?.let { return@prompt it }
+            app.io({ dao.editFolder(previous, name) }) { error ->
+                if (error != null) { toast(error); return@io }
+                folders = (folders - listOfNotNull(previous).toSet()) + name
+                if (move != null) {
+                    save(move, move.copy(folder = name))
+                } else {
+                    if (previous == null || filter.folder == previous) select(LibraryFilter(folder = name, tasks = filter.tasks))
+                    else refresh()
+                    if (previous == null) page?.drawer(false)
+                    app.trigger(true)
+                }
+            }
+            null
+        }
+    }
+
+    private fun prompt(title: String, hint: String, initial: String, action: String, accept: (String) -> String?) {
+        val owner = app.space
+        val field = EditText(this).apply {
+            setSingleLine()
+            this.hint = hint
+            contentDescription = hint
+            setText(initial)
+            selectAll()
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+        }
+        val wrapper = column().apply { pad(20, 8); item(field, MATCH, 50) }
+        val dialog = AlertDialog.Builder(this).setTitle(title).setView(wrapper)
+            .setPositiveButton(action, null).setNegativeButton("取消", null).create()
+        panel = dialog
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        dialog.show()
+        val commit = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+        commit.setOnClickListener {
+            if (owner !== app.space) { dialog.dismiss(); return@setOnClickListener }
+            val problem = accept(field.text.toString().trim())
+            if (problem == null) dialog.dismiss() else field.error = problem
+        }
+        field.setOnEditorActionListener { _, _, _ -> commit.performClick(); true }
+        field.requestFocus()
     }
 
     private fun settings() {
@@ -459,6 +499,7 @@ class MainActivity : Activity(), Observer {
             } else {
                 item(label(account.name.ifBlank { "个人空间" },20f,ink,true),MATCH)
                 item(label(account.email,15f),MATCH)
+                item(label(app.status,14f,accent), MATCH, 42)
                 item(label(account.root,13f,dim).apply { pad(0,8) },MATCH)
                 if (config.expired) item(label("会话已失效。离线内容已保留，重新登录后继续同步。",14f,accent),MATCH)
                 else item(Switch(this@MainActivity).apply {

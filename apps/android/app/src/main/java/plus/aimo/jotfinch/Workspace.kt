@@ -13,7 +13,7 @@ class Workspace(context: Context, val account: Account?, val session: Session?) 
     private val pictures = if (account == null) context.filesDir else File(context.filesDir,"media-$id")
     private val database = if (account == null) "notes.db" else "notes-$id.db"
     private val room = Room.databaseBuilder(context,FinchDatabase::class.java,database)
-        .addMigrations(FinchDatabase.addBlockedFlag).build()
+        .addMigrations(FinchDatabase.addBlockedFlag, FinchDatabase.addLibrary).build()
     val dao = room.notes()
     init {
         require(session == null || session.account.scope == account?.scope)

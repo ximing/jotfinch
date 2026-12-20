@@ -92,13 +92,39 @@ struct Summary {
     let folder: String
 }
 
-enum Folder: Equatable {
-    case all, named(String), trash
+/// A task always refers back to its original note and paragraph.
+struct Listing {
+    let note: Summary
+    let task: Block?
+}
+
+enum Folder: Hashable {
+    case all, pinned, named(String), trash
     var name: String {
         switch self {
-        case .all: return "全部备忘录"
+        case .all: return "全部备忘"
+        case .pinned: return "已置顶"
         case .trash: return "最近删除"
-        case let .named(value): return value.isEmpty ? "未分类" : value
+        case let .named(value): return value.isEmpty ? "默认" : value
+        }
+    }
+    var editableName: String? {
+        guard case let .named(name) = self, !name.isEmpty else { return nil }
+        return name
+    }
+    static func colorCode(for name: String) -> Int {
+        let palette = [0x6459ED,0x3ABFA9,0x59B65A,0xED6347,0xA954D7,0xE8B807]
+        return name.isEmpty ? 0xE8B807 : palette[name.utf8.reduce(0) { ($0 + Int($1)) % 6 }]
+    }
+}
+
+enum FolderError: LocalizedError {
+    case invalid, duplicate, missing
+    var errorDescription: String? {
+        switch self {
+        case .invalid: return "请输入 1 到 60 个字符的文件夹名称，并避开系统分类名称。"
+        case .duplicate: return "这个文件夹已存在，请换一个名称。"
+        case .missing: return "找不到原文件夹，请刷新后重试。"
         }
     }
 }

@@ -1,6 +1,6 @@
 <resources>
-    <color name="paper">#FAF9F5</color>
-    <color name="amber">#B97000</color>
+    <color name="paper">#F1F2F4</color>
+    <color name="amber">#BA8C00</color>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowBackground">@color/paper</item>

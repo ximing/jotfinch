@@ -9,14 +9,22 @@ enum Ink {
                            blue: CGFloat(rgb & 255) / 255, alpha: 1)
         }
     }
-    static let paper = color(0xFFFEFA, 0x222221)
-    static let pane = color(0xFAF9F5, 0x272725)
-    static let sidebar = color(0xF3F2ED, 0x1F1F1D)
-    static let select = color(0xFCE5A8, 0x644A18)
-    static let honey = color(0xA76803, 0xF8CC70)
-    static let check = color(0xD49720, 0xD59928)
-    static let text = color(0x282721, 0xF0EFE8)
-    static let muted = color(0x77756C, 0xA7A59E)
+    static let pill = color(0xFDFDFE, 0x2E3036)
+    static let card = color(0xFFFFFF, 0x27292F)
+    static let track = color(0xE9EAEE, 0x414248)
+    static let line = color(0xE3E5EA, 0x34353B)
+    static func folder(_ name: String) -> NSColor {
+        let rgb = Folder.colorCode(for:name)
+        return color(rgb,rgb)
+    }
+    static let paper = color(0xFFFFFF, 0x222326)
+    static let pane = color(0xF2F3F5, 0x191A1E)
+    static let sidebar = color(0xF2F3F5, 0x202125)
+    static let select = color(0xF5EECF, 0x564823)
+    static let honey = color(0xA56D00, 0xFFCE49)
+    static let check = color(0xE8B807, 0xF0C421)
+    static let text = color(0x202226, 0xF3F4F6)
+    static let muted = color(0x686B72, 0xB1B3BA)
 }
 
 class Paper: NSView {
@@ -92,5 +100,59 @@ extension NSView {
             content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -insets.right),
             content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -insets.bottom)
         ])
+    }
+}
+
+/// A flat AppKit button with its native keyboard and accessibility behavior.
+final class Pill: NSButton {
+    var tint = NSColor.clear { didSet { needsDisplay = true } }
+    var radius: CGFloat = 100
+    var border = NSColor.clear
+    private var callback: ((Pill) -> Void)?
+    convenience init(_ text: String, symbol: String? = nil, help: String? = nil,
+                     size: CGFloat = 13, action: @escaping (Pill) -> Void) {
+        self.init(frame:.zero)
+        callback = action
+        target = self
+        self.action = #selector(performAction)
+        isBordered = false
+        bezelStyle = .accessoryBarAction
+        title = symbol != nil && !text.isEmpty ? "  " + text : text
+        font = .systemFont(ofSize:size, weight:.medium)
+        contentTintColor = Ink.text
+        cell?.lineBreakMode = .byTruncatingTail
+        if let symbol {
+            image = icon(symbol,help ?? text,size:size+1)
+            imagePosition = text.isEmpty ? .imageOnly : .imageLeft
+        }
+        if let help { toolTip = help; setAccessibilityLabel(help) }
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    @objc private func performAction() { callback?(self) }
+    override func draw(_ dirtyRect: NSRect) {
+        let r = min(radius,bounds.height/2)
+        let path = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:r,yRadius:r)
+        (isHighlighted ? Ink.track : tint).setFill()
+        path.fill()
+        border.setStroke()
+        path.stroke()
+        super.draw(dirtyRect)
+    }
+
+    func show(_ menu: NSMenu) {
+        menu.popUp(positioning:nil,at:NSPoint(x:0,y:isFlipped ? bounds.maxY+4 : -4),in:self)
+    }
+}
+
+final class RoundedPaper: Paper {
+    var radius: CGFloat = 100
+    var border = NSColor.clear
+    override func draw(_ rect: NSRect) {
+        let r = min(radius,bounds.height/2)
+        let path = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:r,yRadius:r)
+        fill.setFill()
+        path.fill()
+        border.setStroke()
+        path.stroke()
     }
 }

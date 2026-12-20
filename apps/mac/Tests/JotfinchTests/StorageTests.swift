@@ -90,3 +90,83 @@ final class StorageTests: XCTestCase {
         XCTAssertThrowsError(try Service.validate("https://user@example.invalid"))
     }
 }
+
+extension StorageTests {
+    func testFolderPersistenceValidationAndLocalIsolation() throws {
+        let store = try Store(at:folder)
+        XCTAssertEqual(try store.createFolder("  工作  "),"工作")
+        try store.createFolder("Plans")
+        for invalid in ["","  ","工作","plans","默认","已置顶","最近删除","全部备忘","有\n换行",String(repeating:"字",count:61)] {
+            XCTAssertThrowsError(try store.createFolder(invalid))
+        }
+        XCTAssertThrowsError(try store.renameFolder("",to:"别名"))
+        XCTAssertEqual(try store.renameFolder("工作",to:"草稿").changed,[])
+        XCTAssertThrowsError(try store.renameFolder("草稿",to:"Plans"))
+        let reopened = try Store(at:folder)
+        XCTAssertEqual(Set(try reopened.folders()),["草稿","Plans"])
+        XCTAssertEqual(try reopened.summaries().count,0)
+        XCTAssertFalse(try reopened.hasPending())
+        let other = try Store(at:folder.appendingPathComponent("other"))
+        XCTAssertEqual(try other.folders(),[])
+        XCTAssertEqual(Folder.named("").name,"默认")
+        XCTAssertEqual(Folder.colorCode(for:""),0xE8B807)
+        XCTAssertEqual(Folder.colorCode(for:"工作"),0xA954D7)
+        XCTAssertEqual(Folder.colorCode(for:"旅行"),0xED6347)
+    }
+
+    func testRenamePreservesInflightOperationAndDeletedHistory() throws {
+        let store = try Store(at:folder)
+        let old = Note(rev:1,folder:"旅行",pinned:true,blocks:[Block(runs:[Run(text:"湖边")])])
+        let history = Note(rev:1,folder:"旅行",pinned:true,deleted:true,blocks:[Block(runs:[Run(text:"海边")])])
+        try store.consume(Page(cursor:1,notes:[old,history],more:false))
+        var edited = old
+        edited.blocks[0].runs.append(Run(text:"骑行",bold:true,size:.l))
+        try store.save(edited)
+        let inflight = try XCTUnwrap(store.next())
+        let rename = try store.renameFolder("旅行",to:"远行")
+        XCTAssertEqual(rename.changed,[old.id])
+        XCTAssertEqual(try store.record(history.id)?.note,history)
+        XCTAssertEqual(try store.next(),inflight)
+        XCTAssertEqual(try store.folders(),["远行"])
+        XCTAssertEqual(try store.folderCounts(),[.all:1,.pinned:1,.named("远行"):1,.trash:1])
+        var acknowledged = edited
+        acknowledged.rev = 2
+        try store.acknowledge(inflight,server:acknowledged,conflict:false)
+        let next = try XCTUnwrap(store.next())
+        XCTAssertEqual(next.base,acknowledged)
+        XCTAssertEqual(next.note.folder,"远行")
+        XCTAssertEqual(next.note.blocks,edited.blocks)
+        XCTAssertEqual(try store.summaries(.pinned).map(\.id),[old.id])
+        XCTAssertEqual(try store.summaries(.trash).map(\.id),[history.id])
+    }
+
+    func testTaskProjectionUsesOnlyCurrentParagraphs() throws {
+        let store = try Store(at:folder)
+        let done = Block(type:.check,checked:true,runs:[Run(text:"已完成")])
+        let task = Block(type:.check,runs:[Run(text:"去骑车",bold:true)])
+        let blank = Block(type:.check,runs:[Run(text:"  "),Run(text:"　\t",bold:true)])
+        let note = Note(folder:"运动",blocks:[Block(type:.title,runs:[Run(text:"周末")]),done,task,blank,Block(type:.check)])
+        try store.save(note)
+        _ = try store.next()
+        let item = try XCTUnwrap(store.listings(.all,search:"骑车",tasks:true).first)
+        XCTAssertEqual(item.task,task)
+        XCTAssertEqual(item.note.id,note.id)
+        XCTAssertEqual(try store.listings(.all,tasks:true).compactMap(\.task),[task,done])
+        XCTAssertEqual(try store.listings(.named("运动"),search:"周末",tasks:true).count,2)
+        XCTAssertEqual(try store.listings(.pinned,tasks:true).count,0)
+        XCTAssertEqual(try store.record(note.id)?.note.blocks.suffix(2).first,blank)
+        let widget = try store.widgetEntries(tasks:true,limit:1)
+        XCTAssertEqual(widget.count,1)
+        XCTAssertEqual(widget.entries.compactMap(\.task),[task])
+        XCTAssertEqual(try store.widgetEntries(tasks:true,limit:5).entries.compactMap(\.task),[task,done])
+        for index in 0..<10 { try store.save(Note(blocks:[Block(runs:[Run(text:String(index))])])) }
+        let notes = try store.widgetEntries(tasks:false,limit:3)
+        XCTAssertEqual(notes.count,11)
+        XCTAssertEqual(notes.entries.count,3)
+        var removed = note
+        removed.deleted = true
+        try store.save(removed)
+        XCTAssertEqual(try store.listings(.all,tasks:true).count,0)
+        XCTAssertEqual(try store.listings(.trash,tasks:true).count,2)
+    }
+}

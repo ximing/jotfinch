@@ -11,11 +11,11 @@ import android.widget.*
 import androidx.core.graphics.PathParser
 
 val Context.dark get() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-val Context.ink get() = Color.parseColor(if (dark) "#F6F4EF" else "#242421")
-val Context.dim get() = Color.parseColor(if (dark) "#AAA9A2" else "#77766F")
-val Context.muted get() = Color.parseColor(if (dark) "#30302D" else "#EEEDE8")
-val Context.card get() = Color.parseColor(if (dark) "#242421" else "#FFFFFF")
-val Context.honey get() = Color.parseColor(if (dark) "#543D13" else "#FFF0C6")
+val Context.ink get() = Color.parseColor(if (dark) "#F3F4F6" else "#1B1C1F")
+val Context.dim get() = Color.parseColor(if (dark) "#B1B3B8" else "#626469")
+val Context.muted get() = Color.parseColor(if (dark) "#303238" else "#E7E9EC")
+val Context.card get() = Color.parseColor(if (dark) "#222327" else "#FFFFFF")
+val Context.honey get() = Color.parseColor(if (dark) "#3B3219" else "#F0EEDC")
 val Context.accent get() = getColor(R.color.amber)
 val Context.paper get() = getColor(R.color.paper)
 fun Context.dp(value:Int): Int = (resources.displayMetrics.density * value + .5f).toInt()
@@ -49,13 +49,16 @@ fun Context.chip(value:String,on:Boolean=false,action:()->Unit)=label(value,14f,
     pad(16,8)
     setOnClickListener { action() }
 }
-fun Context.strip(children:LinearLayout) = HorizontalScrollView(this).apply {
-    isHorizontalScrollBarEnabled=false
-    addView(children)
-}
 
 enum class Glyph(val path:String) {
-    WRITE("M14 4H6C4 4 3 5 3 7V18C3 20 4 21 6 21H17C19 21 20 20 20 18V11M9 15L10 11L18 3Q19 2 20 3L21 4Q22 5 21 6L13 14Z"),
+    DRAWER("M2.5 5H21.5M2.5 12H14M2.5 19H21.5M18 10L21 12L18 14Z"),
+    CLOSE_DRAWER("M2.5 5H21.5M2.5 12H14M2.5 19H21.5M21 10L18 12L21 14Z"),
+    GRID("M6 6H6.1M18 6H18.1M6 18H6.1M18 18H18.1"),
+    ADD("M3 12H21M12 3V21"),
+    CLEAR("M5 5L19 19M5 19L19 5"),
+    NOTES("M6 2H18Q20 2 20 4V20Q20 22 18 22H6Q4 22 4 20V4Q4 2 6 2ZM8 7H16M8 12H16M8 17H13"),
+    BIN("M3 6H21M9 6C9 1 15 1 15 6M5 8L6 20Q6 22 8 22H16Q18 22 18 20L19 8M10 10V17M14 10V17"),
+    CIRCLE("M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12"),
     BACK("M15 4L7 12L15 20"),
     SEARCH("M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21"),
     MORE("M5 12H5.2M12 12H12.2M19 12H19.2"),
@@ -65,7 +68,7 @@ enum class Glyph(val path:String) {
     PHOTO("M5 4H19Q21 4 21 6V18Q21 20 19 20H5Q3 20 3 18V6Q3 4 5 4ZM3 17L9 11L15 17M13 15L17 11L21 15M17 8A1 1 0 1 1 15 8A1 1 0 1 1 17 8"),
     UNDO("M8 5L3 10L8 15M3 10H15C22 10 22 19 16 19H12"),
     REDO("M16 5L21 10L16 15M21 10H9C2 10 2 19 8 19H12"),
-    FOLDER("M5 5H10L13 8H20Q22 8 22 10V18Q22 20 20 20H4Q2 20 2 18V7Q2 5 5 5Z"),
+    FOLDER("M5 4H8L11 8H20Q22 8 22 11V18Q22 20 20 20H4Q2 20 2 18V7Q2 4 5 4ZM9 5H16Q19 5 19.5 8"),
     CLOUD("M6 19C0 19 0 10 6 10C7 2 18 2 18 10C24 10 24 19 18 19ZM9 13L11 15L15 11"),
     DONE("M4 12L10 18L20 6")
 }
@@ -73,10 +76,14 @@ class GlyphView(context:Context, glyph:Glyph, tint:Int, val scaleDp:Int): View(c
     private val path = PathParser.createPathFromPathData(glyph.path)
     private val brush=Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style=Paint.Style.STROKE
-        strokeWidth=if(glyph==Glyph.MORE) 3.6f else 1.85f
+        strokeWidth=if(glyph==Glyph.MORE || glyph==Glyph.GRID) 3.6f else 1.65f
         strokeCap=Paint.Cap.ROUND
         strokeJoin=Paint.Join.ROUND
         color=tint
+    }
+    fun tint(color: Int) {
+        brush.color = color
+        invalidate()
     }
     override fun onDraw(canvas:Canvas) {
         val size=context.dp(scaleDp)

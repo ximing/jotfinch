@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 arch=${1:-$(uname -m)}
 case "$arch" in arm64|x86_64) ;; *) echo "Expected arm64 or x86_64" >&2; exit 1 ;; esac
-version=${VERSION:-0.2.0}
+version=${VERSION:-0.3.0}
 number=${BUILD_NUMBER:-1}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$number" =~ ^[0-9]+$ ]] || exit 2
 swift build -c release --arch "$arch" --product Jotfinch
