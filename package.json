@@ -1,0 +1,16 @@
+{
+  "name": "jotfinch",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.30.3",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @jotfinch/server dev",
+    "build": "pnpm -r run build",
+    "test": "pnpm -r run test",
+    "typecheck": "pnpm -r run typecheck",
+    "package:server": "pnpm --filter @jotfinch/server run package"
+  }
+}
