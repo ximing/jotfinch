@@ -353,6 +353,6 @@ jobs:
           set -euo pipefail
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Jotfinch $GITHUB_REF_NAME" --prerelease \
-            --notes "Mac 把账号与同步、全部导出、桌面小组件、便签、登录时启动和速记收进独立的「设置」窗口，也可从「Jotfinch → 设置…」或 ⌘, 打开。侧栏和窄窗底部只保留「设置」，新建文件夹的按钮移到「文件夹」标题旁。「更多」只保留新建、当前文件夹和多选操作。常用动作仍可从「文件」菜单和原快捷键使用。Android、Web 与服务端行为与 0.4.0 相同。Mac 安装包使用固定自签证书，未经 Apple 公证。Android APK 使用正式密钥签名，仅支持 arm64-v8a。网页版请访问 [Jotfinch](https://jotfinch.aimo.plus)。自托管请下载 Web 和服务端部署包，安装前可使用 SHA256SUMS 核验文件。构建提交 $GITHUB_SHA。" \
+            --notes "修复 Mac 端「设置」「贴到桌面 / 从桌面移除」等带图标按钮的边距与对齐问题。Mac、Web 与 Android 三端全面支持明暗两套主题，并可在「跟随系统 / 浅色 / 深色」之间自由切换：Mac 可在设置窗口或菜单栏「显示 → 外观」切换，Web 可在侧栏顶部或设置弹窗切换，Android 可在右上角更多菜单或设置弹窗切换。Mac 安装包使用固定自签证书，未经 Apple 公证。Android APK 使用正式密钥签名，仅支持 arm64-v8a。网页版请访问 [Jotfinch](https://jotfinch.aimo.plus)。自托管请下载 Web 和服务端部署包，安装前可使用 SHA256SUMS 核验文件。构建提交 $GITHUB_SHA。" \
             Jotfinch-Android.apk Jotfinch-macOS-arm64.dmg Jotfinch-macOS-x86_64.dmg \
             jotfinch-web.zip jotfinch-server.tar.gz SHA256SUMS

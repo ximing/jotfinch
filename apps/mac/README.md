@@ -75,8 +75,8 @@ macOS 14 或更高版本，Intel 与 Apple Silicon。应用通过系统 AppKit�
 swift test
 JF_TEST_VISION=1 swift test --filter VisionSmokeTests
 swift run
-VERSION=0.4.1 BUILD_NUMBER=401 ./scripts/build-dmg.sh arm64
-VERSION=0.4.1 BUILD_NUMBER=401 ./scripts/build-dmg.sh x86_64
+VERSION=0.4.2 BUILD_NUMBER=402 ./scripts/build-dmg.sh arm64
+VERSION=0.4.2 BUILD_NUMBER=402 ./scripts/build-dmg.sh x86_64
 ~~~
 
 本地开发脚本生成 dist 下的临时签名开发包。正式安装包使用 Jotfinch 固定自签证书，未做 Developer ID 签名或 Apple 公证。首次打开、升级或访问钥匙串时，系统仍可能要求授权。正式代码签名证书的 SHA-256 指纹为 `c3aa0f3a354286f00aab33b9509b88f92ceb01f430cfd9fdda9f4c414ddddf1a`。
