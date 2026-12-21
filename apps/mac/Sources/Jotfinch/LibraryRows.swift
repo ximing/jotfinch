@@ -333,6 +333,7 @@ final class FolderHeading: NSTableCellView {
         create = Pill("",symbol:"plus",help:"新建文件夹") { _ in add() }
         super.init(frame:.zero)
         edit.isHidden = !canEdit
+        edit.horizontalPadding = 6
         edit.contentTintColor = editing ? Ink.honey : Ink.muted
         create.contentTintColor = Ink.honey
         addSubview(title)

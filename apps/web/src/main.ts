@@ -11,6 +11,16 @@ import { showHistory } from './versions'
 import { highlight, snippet } from './search'
 import { Workspace } from './sync'
 import { type User, identify, leaveAccount, signIn, oidcEnabled, spaceKey } from './accounts'
+import {
+  type ThemeMode,
+  THEME_LABELS,
+  THEME_ORDER,
+  applyTheme,
+  initTheme,
+  nextTheme,
+  readTheme,
+  saveTheme,
+} from './theme'
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, value = '', cls = '') {
@@ -64,6 +74,30 @@ for (const el of document.querySelectorAll<HTMLElement>('[data-icon]')) {
   el.append(icon(el.dataset.icon!))
   if (el.title) el.setAttribute('aria-label', el.title)
 }
+let themeMode: ThemeMode = readTheme()
+const themeIcon = (mode: ThemeMode) => (mode === 'light' ? 'sun' : mode === 'dark' ? 'moon' : 'theme')
+function syncThemeUI(mode: ThemeMode) {
+  const toggle = $<HTMLButtonElement>('theme-toggle')
+  if (toggle) {
+    const label = '外观主题：' + THEME_LABELS[mode] + '（点击切换）'
+    toggle.replaceChildren(icon(themeIcon(mode)))
+    toggle.title = label
+    toggle.setAttribute('aria-label', label)
+  }
+  for (const btn of fields.querySelectorAll<HTMLButtonElement>('[data-theme-mode]')) {
+    const selected = btn.dataset.themeMode === mode
+    btn.classList.toggle('active', selected)
+    btn.setAttribute('aria-pressed', String(selected))
+  }
+}
+function setTheme(mode: ThemeMode) {
+  themeMode = mode
+  saveTheme(mode)
+  applyTheme(mode)
+  syncThemeUI(mode)
+}
+initTheme()
+syncThemeUI(themeMode)
 let ws: Workspace,
   editor: Editor,
   active: Note | undefined,
@@ -392,6 +426,21 @@ function accountDialog() {
       element('p', '本机笔记单独保留，登录后不会自动上传。', 'privacy'),
     )
   }
+  const themeSection = element('div', '', 'theme-setting')
+  const themeGroup = element('div', '', 'theme-switch')
+  themeGroup.setAttribute('role', 'group')
+  themeGroup.setAttribute('aria-label', '外观主题')
+  for (const mode of THEME_ORDER) {
+    const btn = element('button', '', 'theme-option')
+    btn.type = 'button'
+    btn.dataset.themeMode = mode
+    btn.append(icon(themeIcon(mode)), element('span', THEME_LABELS[mode]))
+    btn.onclick = () => setTheme(mode)
+    themeGroup.append(btn)
+  }
+  themeSection.append(element('span', '外观主题', 'theme-label'), themeGroup)
+  fields.append(themeSection)
+  syncThemeUI(themeMode)
   const message = $('error')
   message.textContent = ''
   submit.disabled = false
@@ -516,6 +565,7 @@ function sidebar() {
 function bindings() {
   const actions: Record<string, () => void> = {
     sidebar,
+    theme: () => setTheme(nextTheme(themeMode)),
     new: create,
     addFolder: () => modal('folder'),
     settings: () => modal('settings'),

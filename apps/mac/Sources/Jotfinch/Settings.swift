@@ -6,6 +6,7 @@ final class SettingsWindow: NSWindow {
     private let accountName = label("",14,Ink.text,weight:.medium)
     private let accountStatus = label("",12,Ink.muted)
     private let accountButton = NSButton()
+    private let theme = NSSegmentedControl()
     private let stickyCount = label("",13,Ink.muted)
     private let widget = NSSwitch()
     private let startup = NSSwitch()
@@ -47,6 +48,9 @@ final class SettingsWindow: NSWindow {
         accountName.toolTip = user?.display
         refreshStatus()
         accountButton.title = user == nil ? "统一登录…" : "管理账号…"
+        if let index = ThemeMode.allCases.firstIndex(of: host.themeMode) {
+            theme.selectedSegment = index
+        }
         stickyCount.stringValue = "\(host.panels.count) 张"
         widget.state = host.desktopWidget.isVisible ? .on : .off
         startup.state = host.startsAtLogin ? .on : .off
@@ -133,11 +137,26 @@ final class SettingsWindow: NSWindow {
             row("square.and.arrow.up",label("导出全部备忘",14),label("Markdown 文件和原图",12,Ink.muted),
                 controls:exportButton)
         ])
+        theme.segmentCount = ThemeMode.allCases.count
+        theme.trackingMode = .selectOne
+        theme.segmentStyle = .rounded
+        for (index, mode) in ThemeMode.allCases.enumerated() {
+            theme.setLabel(mode.title, forSegment: index)
+            theme.setWidth(72, forSegment: index)
+        }
+        theme.target = self
+        theme.action = #selector(changeTheme)
+        theme.setAccessibilityLabel("主题外观")
+        theme.sizeToFit()
+        let appearance = group("外观",[
+            row("circle.lefthalf.filled",label("主题外观",14),controls:theme)
+        ])
         stickyCount.alignment = .right
         stickyCount.frame.size = NSSize(width:72,height:18)
-        let manage = button("管理 ",#selector(manageStickies(_:)))
+        let manage = button("管理",#selector(manageStickies(_:)))
         manage.image = icon("chevron.down",size:10)
         manage.imagePosition = .imageRight
+        manage.imageHugsTitle = true
         manage.setAccessibilityLabel("管理桌面便签")
         manage.toolTip = "编辑备忘时按 ⌘⇧D 贴到桌面或从桌面移除"
         widget.toolTip = "显示或隐藏桌面小组件（⌘⌥W）"
@@ -167,7 +186,7 @@ final class SettingsWindow: NSWindow {
                 controls:modifiers,letter,toggle(shortcut,"启用全局速记快捷键",#selector(changeShortcut)))
         ])
 
-        let groups = [account,desktop,quick]
+        let groups = [account,appearance,desktop,quick]
         let gap: CGFloat = 16
         let content = Paper(Ink.pane)
         let height = groups.reduce(CGFloat.zero) { $0 + $1.frame.height } + gap*CGFloat(groups.count) + inset
@@ -184,6 +203,12 @@ final class SettingsWindow: NSWindow {
     @objc private func manageAccount() { host.configure() }
     @objc private func exportAll() { host.exportAll() }
     @objc private func openQuickNote() { host.quickNote() }
+
+    @objc private func changeTheme() {
+        let index = theme.selectedSegment
+        guard ThemeMode.allCases.indices.contains(index) else { return }
+        host.setThemeMode(ThemeMode.allCases[index])
+    }
 
     @objc private func manageStickies(_ sender: NSButton) {
         host.desktopMenu().popUp(positioning:nil,at:NSPoint(x:0,y:sender.bounds.maxY),in:sender)

@@ -39,13 +39,15 @@ class MainActivity : Activity(), Observer {
     private var panel: AlertDialog? = null
     private val adapter by lazy { NoteAdapter(this, ::actions, { open(it.id, blockId = it.blockId) }, ::checkTask) }
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase.withThemeMode())
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        applyActivityTheme()
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window,false)
-        WindowCompat.getInsetsController(window,window.decorView).apply {
-            isAppearanceLightStatusBars = !dark
-            isAppearanceLightNavigationBars = !dark
-        }
+        applySystemBars()
         root = FrameLayout(this)
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -71,7 +73,7 @@ class MainActivity : Activity(), Observer {
         top = restored?.getInt("top") ?: 0
         home()
         if (restored?.getBoolean("drawer") == true) page?.drawer(true, false)
-        restored?.getString("id")?.let { open(it, restored.getInt("caret")) }
+        restored?.getString("id")?.let { open(it, restored.getInt("caret"), scrollY = restored.getInt("editorScroll")) }
         receiveLogin(intent)
     }
     override fun onNewIntent(incoming: Intent) {
@@ -92,6 +94,7 @@ class MainActivity : Activity(), Observer {
         outState.putString("writingFile",writingFile)
         outState.putString("id",note?.id)
         outState.putInt("caret",editor?.selectionStart ?: 0)
+        outState.putInt("editorScroll",editor?.scrollY ?: 0)
         adapter.selection?.let { outState.putStringArrayList("selection", ArrayList(it)) }
         outState.putString("folder",filter.folder)
         outState.putString("section",filter.section.name)
@@ -207,17 +210,45 @@ class MainActivity : Activity(), Observer {
 
     private fun libraryMenu(anchor: View) {
         val account = if (app.space.account == null) "统一登录" else "账号与同步"
-        val choices = listOfNotNull(account, "新建文件夹", "搜索", "导出全部备忘为 ZIP",
+        val choices = listOfNotNull(account, "外观主题", "新建文件夹", "搜索", "导出全部备忘为 ZIP",
             if (!filter.trash && !filter.tasks && adapter.count > 0) "多选移动" else null)
         menu(anchor, choices) {
             when (it) {
                 0 -> settings()
-                1 -> folderDialog()
-                2 -> page?.focusSearch()
-                3 -> export(null)
-                4 -> beginSelection(null)
+                1 -> themeDialog()
+                2 -> folderDialog()
+                3 -> page?.focusSearch()
+                4 -> export(null)
+                5 -> beginSelection(null)
             }
         }
+    }
+
+    private fun applyThemeChoice(mode: ThemeMode) {
+        if (failed) { toast("请先复制尚未保存的内容"); return }
+        if (mode == themeMode()) return
+        setThemeMode(mode)
+        panel?.dismiss()
+        panel = null
+        accountPanel?.dismiss()
+        accountPanel = null
+        recreate()
+    }
+
+    private fun themeDialog() {
+        if (failed) { toast("请先复制尚未保存的内容"); return }
+        val modes = ThemeMode.entries
+        val current = themeMode()
+        val labels = modes.map { it.label }.toTypedArray()
+        panel = AlertDialog.Builder(this)
+            .setTitle("外观主题")
+            .setSingleChoiceItems(labels, modes.indexOf(current)) { dialog, which ->
+                val chosen = modes[which]
+                dialog.dismiss()
+                applyThemeChoice(chosen)
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun swipe(id: String, pin: Boolean) {
@@ -329,7 +360,7 @@ class MainActivity : Activity(), Observer {
         }
     }
 
-    private fun open(id: String, caret: Int = 0, blockId: String? = null) {
+    private fun open(id: String, caret: Int = 0, blockId: String? = null, scrollY: Int = 0) {
         val source = page
         app.io({ dao.get(id)?.let { Note.read(it.body) } }) { entry ->
             if (entry == null || isDestroyed || page !== source) return@io
@@ -338,12 +369,14 @@ class MainActivity : Activity(), Observer {
             if (filter.query.isNotBlank()) editor?.highlight(filter.query,blockId)
             else if (index >= 0) editor?.apply {
                 post { if (this === editor) bringPointIntoView(selectionStart) }
+            } else if (scrollY > 0) editor?.apply {
+                post { if (this === editor) scrollTo(0, scrollY) }
             }
         }
     }
 
     private fun openEditor(initial:Note,existing:Boolean,caret:Int=0) {
-        page?.list?.let { first=it.firstVisiblePosition;top=it.getChildAt(0)?.top ?: 0 }
+        if (!restorePosition) page?.list?.let { first=it.firstVisiblePosition;top=it.getChildAt(0)?.top ?: 0 }
         page=null
         hideKeyboard()
         generation++
@@ -578,6 +611,7 @@ class MainActivity : Activity(), Observer {
             importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
             isSaveEnabled=false
         }
+        val currentTheme = themeMode()
         val body=column().apply {
             pad(24,16)
             if (account==null) {
@@ -598,6 +632,20 @@ class MainActivity : Activity(), Observer {
                 },MATCH,54)
                 item(label("切换或退出后，本账号的离线资料会保留在此设备，重新登录相同账号即可继续。",13f,dim),MATCH)
             }
+            item(Space(this@MainActivity), MATCH, 16)
+            item(label("外观主题", 13f, dim).apply { pad(0, 4) }, MATCH)
+            item(row().apply {
+                pad(0, 6)
+                ThemeMode.entries.forEachIndexed { index, mode ->
+                    if (index > 0) item(Space(this@MainActivity), 8)
+                    item(chip(mode.label, mode == currentTheme) {
+                        applyThemeChoice(mode)
+                    }.apply {
+                        one()
+                        pad(6, 10)
+                    }, 0, WRAP, 1f)
+                }
+            }, MATCH)
         }
         val title = when {
             account == null -> "统一登录"

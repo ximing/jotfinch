@@ -1,16 +1,25 @@
 :root {
   font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', 'Microsoft YaHei', sans-serif;
-  color-scheme: light dark;
+  color-scheme: light;
   --ink: #242527;
   --soft: #696b70;
   --muted: #787a7d;
   --paper: #fff;
   --ash: #f4f5f6;
+  --popover: #fff;
+  --segment: #fff;
   --line: #e5e6e7;
   --hover: #00000009;
   --active: #ffeebd;
   --accent: #d19417;
   --focus: #966409;
+  --error: #cb4545;
+  --check-ink: #fff;
+  --shadow: 0 9px 36px #0002;
+  --dialog-shadow: 0 20px 68px #0003;
+  --segment-shadow: 0 1px 2px #00000018;
+  --backdrop: #17181940;
+  --scrim: #0002;
   --sidebar: 216px;
   --list: clamp(282px, 22vw, 320px);
   color: var(--ink);
@@ -18,18 +27,50 @@
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --ink: #f2f2f2;
+  --soft: #b2b3b4;
+  --muted: #a0a2a5;
+  --paper: #202123;
+  --ash: #191a1b;
+  --popover: #27282b;
+  --segment: #2e3034;
+  --line: #37383a;
+  --hover: #ffffff0f;
+  --active: #604816;
+  --accent: #f2b944;
+  --focus: #ffcd59;
+  --error: #f47171;
+  --check-ink: #1e190d;
+  --shadow: 0 12px 36px #00000070;
+  --dialog-shadow: 0 24px 72px #00000099;
+  --segment-shadow: 0 1px 3px #0000004d;
+  --backdrop: #0a0b0db8;
+  --scrim: #00000080;
+}
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
     --ink: #f2f2f2;
     --soft: #b2b3b4;
     --muted: #a0a2a5;
     --paper: #202123;
     --ash: #191a1b;
+    --popover: #27282b;
+    --segment: #2e3034;
     --line: #37383a;
     --hover: #ffffff0f;
     --active: #604816;
     --accent: #f2b944;
     --focus: #ffcd59;
+    --error: #f47171;
+    --check-ink: #1e190d;
+    --shadow: 0 12px 36px #00000070;
+    --dialog-shadow: 0 24px 72px #00000099;
+    --segment-shadow: 0 1px 3px #0000004d;
+    --backdrop: #0a0b0db8;
+    --scrim: #00000080;
   }
 }
 * {
@@ -141,14 +182,23 @@ header {
   width: 30px;
   height: 30px;
 }
-.brand button {
+.brand-actions {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 .bar h1 {
   margin-right: auto;
 }
 .brand button {
   color: var(--soft);
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0 5px;
+}
+.brand button:hover {
+  color: var(--ink);
 }
 nav button {
   font-size: 14px;
@@ -421,9 +471,9 @@ header button.active svg {
   top: 54px;
   left: 20px;
   padding: 8px 12px;
-  background: var(--paper);
+  background: var(--popover);
   border: 1px solid var(--line);
-  box-shadow: 0 9px 36px #0002;
+  box-shadow: var(--shadow);
   border-radius: 15px;
 }
 .group {
@@ -586,8 +636,8 @@ header button.active svg {
   left: 4px;
   top: 4px;
   transform: rotate(-45deg);
-  border-left: 2px solid white;
-  border-bottom: 2px solid white;
+  border-left: 2px solid var(--check-ink);
+  border-bottom: 2px solid var(--check-ink);
 }
 [data-kind='check'][data-checked='true'] .copy {
   color: var(--muted);
@@ -621,6 +671,7 @@ header button.active svg {
   text-align: center;
   height: 100dvh;
   padding: 24px;
+  background: var(--paper);
 }
 dialog {
   padding: 21px;
@@ -629,10 +680,10 @@ dialog {
   border-radius: 18px;
   color: var(--ink);
   width: min(380px, 94vw);
-  box-shadow: 0 20px 68px #0003;
+  box-shadow: var(--dialog-shadow);
 }
 dialog::backdrop {
-  background: #17181940;
+  background: var(--backdrop);
   backdrop-filter: blur(4px);
 }
 .dialog-heading,
@@ -663,7 +714,7 @@ dialog select {
   margin-top: 20px;
 }
 #error {
-  color: #cb4545;
+  color: var(--error);
 }
 #submit {
   margin-left: auto;
@@ -671,6 +722,10 @@ dialog select {
   padding: 0 16px;
   font-weight: 600;
   color: #33220a;
+}
+#submit:hover,
+#restore-version:hover {
+  background: #f5c245;
 }
 #notice {
   position: fixed;
@@ -681,6 +736,7 @@ dialog select {
   border-radius: 12px;
   background: var(--ink);
   color: var(--paper);
+  box-shadow: var(--shadow);
   font-size: 14px;
   z-index: 10;
 }
@@ -719,7 +775,7 @@ dialog select {
     display: block;
     position: fixed;
     inset: 0;
-    background: #0002;
+    background: var(--scrim);
     z-index: 5;
   }
   .list-footer {
@@ -911,6 +967,56 @@ dialog select {
 .account #error {
   text-align: center;
 }
+.theme-setting {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  text-align: left;
+}
+.theme-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--soft);
+  margin-bottom: 9px;
+}
+.theme-switch {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 11px;
+  background: var(--ash);
+  border: 1px solid var(--line);
+}
+.theme-option {
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 4px;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--soft);
+  border-radius: 8px;
+  transition: background 0.12s, color 0.12s, box-shadow 0.12s;
+}
+.theme-option svg {
+  width: 15px;
+  height: 15px;
+}
+.theme-option:hover {
+  color: var(--ink);
+}
+.theme-option.active {
+  background: var(--segment);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--segment-shadow);
+}
+.theme-option.active svg {
+  color: var(--focus);
+}
 @media (max-width: 970px) {
   .list-footer .sync-state {
     color: var(--focus);
@@ -962,14 +1068,14 @@ dialog select {
   left: 3px;
   width: 9px;
   height: 5px;
-  border-left: 2px solid white;
-  border-bottom: 2px solid white;
+  border-left: 2px solid var(--check-ink);
+  border-bottom: 2px solid var(--check-ink);
   transform: rotate(-45deg);
 }
 .drop-target {
   outline: 2px dashed var(--accent);
   outline-offset: -3px;
-  background: color-mix(in srgb, var(--active) 38%, var(--paper));
+  background: color-mix(in srgb, var(--active) 48%, transparent);
   border-radius: 10px;
 }
 #options {
@@ -992,6 +1098,9 @@ dialog select {
 }
 #options button:hover {
   background: var(--active);
+}
+#options button:hover svg {
+  color: var(--focus);
 }
 #note-tools {
   margin-left: auto;
@@ -1094,6 +1203,7 @@ figure.hit {
   padding: 17px;
   border-radius: 12px;
   background: var(--ash);
+  border: 1px solid var(--line);
 }
 #version-preview .ProseMirror {
   min-height: 0;

@@ -246,6 +246,8 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         searchBar.addSubview(search)
         for pill in [collapse,options,closeDrawer] { pill.tint = Ink.pill }
         settings.alignment = .left
+        settings.horizontalPadding = 12
+        settings.iconSpacing = 7
         settings.contentTintColor = Ink.muted
         create.tint = Ink.check
         create.contentTintColor = .white
@@ -323,7 +325,7 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         closeDrawer.frame = NSRect(x:16,y:h-47,width:38,height:38)
         leftScroll.frame = NSRect(x:11,y:60,width:side-22,height:max(0,h-120))
         footerDivider.frame = NSRect(x:21,y:52,width:side-42,height:1)
-        settings.frame = NSRect(x:21,y:9,width:side-32,height:34)
+        settings.frame = NSRect(x:11,y:9,width:side-22,height:36)
         let inset: CGFloat = single ? 16 : 13
         let bar = mid-2*inset
         collapse.frame = NSRect(x:inset,y:h-47,width:38,height:38)

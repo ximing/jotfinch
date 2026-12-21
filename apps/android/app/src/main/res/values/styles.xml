@@ -1,12 +1,30 @@
 <resources>
-    <color name="paper">#F1F2F4</color>
-    <color name="amber">#BA8C00</color>
-    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+    <color name="paper_light">#F1F2F4</color>
+    <color name="paper_dark">#111214</color>
+    <color name="amber_light">#BA8C00</color>
+    <color name="amber_dark">#F5C529</color>
+    <color name="paper">@color/paper_light</color>
+    <color name="amber">@color/amber_light</color>
+
+    <style name="AppTheme.Light.Base" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:windowBackground">@color/paper</item>
-        <item name="android:colorAccent">@color/amber</item>
+        <item name="android:windowBackground">@color/paper_light</item>
+        <item name="android:colorAccent">@color/amber_light</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:statusBarColor">@color/paper</item>
-        <item name="android:navigationBarColor">@color/paper</item>
+        <item name="android:statusBarColor">@color/paper_light</item>
+        <item name="android:navigationBarColor">@color/paper_light</item>
     </style>
+
+    <style name="AppTheme.Dark.Base" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">@color/paper_dark</item>
+        <item name="android:colorAccent">@color/amber_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">@color/paper_dark</item>
+        <item name="android:navigationBarColor">@color/paper_dark</item>
+    </style>
+
+    <style name="AppTheme.Light" parent="AppTheme.Light.Base" />
+    <style name="AppTheme.Dark" parent="AppTheme.Dark.Base" />
+    <style name="AppTheme" parent="AppTheme.Light" />
 </resources>

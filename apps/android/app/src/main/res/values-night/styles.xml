@@ -1,11 +1,5 @@
 <resources>
-    <color name="paper">#111214</color>
-    <color name="amber">#F5C529</color>
-    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:windowBackground">@color/paper</item>
-        <item name="android:colorAccent">@color/amber</item>
-        <item name="android:statusBarColor">@color/paper</item>
-        <item name="android:navigationBarColor">@color/paper</item>
-    </style>
+    <color name="paper">@color/paper_dark</color>
+    <color name="amber">@color/amber_dark</color>
+    <style name="AppTheme" parent="AppTheme.Dark" />
 </resources>

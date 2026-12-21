@@ -3,11 +3,14 @@ import ServiceManagement
 
 @MainActor
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private static let themePreference = "Jotfinch.ThemeMode"
     private let root: URL
     private let imageIndex = ImageTextIndex()
     private let quickKey = QuickHotKey()
     private var quickPanel: QuickPanel?
     private var quickMenuItem: NSMenuItem?
+    private var themeMenuItems = [ThemeMode: NSMenuItem]()
+    private(set) var themeMode: ThemeMode = .system
     private(set) var settingsWindow: SettingsWindow?
     private var localStartup = false
     private var localShortcut = QuickShortcut()
@@ -41,7 +44,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var benchmarking = false
     private var benchmarkWidget = false
     private var sheets: [NoteSheet] {
-        var editors = [library.editor]
+        var editors = [NoteSheet]()
+        if let library { editors.append(library.editor) }
         for panel in panels.values {
             if let e = panel.contentView as? NoteSheet { editors.append(e) }
         }
@@ -71,6 +75,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         main.isReleasedWhenClosed = false
         quickKey.action = { [weak self] in self?.quickNote() }
         if useSystemPreferences {
+            if let raw = UserDefaults.standard.string(forKey: Self.themePreference),
+               let saved = ThemeMode(rawValue: raw) {
+                themeMode = saved
+            }
+            NSApp.appearance = themeMode.appearance
+            syncThemeMenu()
             do { try quickKey.restore(); updateQuickMenu() }
             catch { fail(error) }
         }
@@ -732,7 +742,48 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func undoNote() { active?.body.undoEdit() }
     @objc func redoNote() { active?.body.undoEdit(redo:true) }
 
-    private func buildMenu() {
+    func setThemeMode(_ mode: ThemeMode) {
+        themeMode = mode
+        if useSystemPreferences {
+            UserDefaults.standard.set(mode.rawValue, forKey: Self.themePreference)
+        }
+        NSApp.appearance = mode.appearance
+        syncThemeMenu()
+        settingsWindow?.refresh()
+        refreshAppearance()
+    }
+
+    private func syncThemeMenu() {
+        for (mode, item) in themeMenuItems {
+            item.state = mode == themeMode ? .on : .off
+        }
+    }
+
+    private func refreshAppearance() {
+        var seen = Set<ObjectIdentifier>()
+        var windows = [NSWindow]()
+        func collect(_ window: NSWindow?) {
+            guard let window, seen.insert(ObjectIdentifier(window)).inserted else { return }
+            windows.append(window)
+        }
+        if let main { collect(main) }
+        collect(settingsWindow)
+        collect(quickPanel)
+        for panel in panels.values { collect(panel) }
+        for win in detached.values { collect(win) }
+        func mark(_ view: NSView) {
+            view.needsDisplay = true
+            for child in view.subviews { mark(child) }
+        }
+        for window in windows {
+            if let content = window.contentView { mark(content) }
+            window.invalidateShadow()
+            window.displayIfNeeded()
+        }
+        desktopWidget.refreshAppearance()
+    }
+
+    func buildMenu() {
         let menu = NSMenu()
         func group(_ name: String) -> NSMenu {
             let holder = NSMenuItem()
@@ -780,6 +831,19 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let format = group("格式")
         own(format,"加粗",#selector(boldSelection),"b")
         own(format,"核对清单",#selector(checkList),"l",modifiers:[.command,.shift])
+        let view = group("显示")
+        let appearanceItem = NSMenuItem(title:"外观",action:nil,keyEquivalent:"")
+        let appearanceMenu = NSMenu(title:"外观")
+        themeMenuItems.removeAll()
+        for mode in ThemeMode.allCases {
+            let item = Choice(mode.title,on:mode == themeMode) { [weak self] in
+                self?.setThemeMode(mode)
+            }
+            appearanceMenu.addItem(item)
+            themeMenuItems[mode] = item
+        }
+        appearanceItem.submenu = appearanceMenu
+        view.addItem(appearanceItem)
         let windows = group("窗口")
         windows.addItem(withTitle:"最小化",action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
         NSApp.windowsMenu = windows

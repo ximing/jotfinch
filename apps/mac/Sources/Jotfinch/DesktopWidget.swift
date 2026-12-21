@@ -144,6 +144,12 @@ final class DesktopWidget: NSObject, NSWindowDelegate {
         }
     }
 
+    func refreshAppearance() {
+        guard isVisible else { return }
+        render()
+        panel?.displayIfNeeded()
+    }
+
     private func render() {
         guard let host = current, let panel else { return }
         timer?.invalidate()
@@ -248,6 +254,7 @@ private final class WidgetCard: NSView {
             let on = index == 1
             let selected = tasks == on
             let tab = Pill(name, size: 13) { _ in send(.tab(on)) }
+            tab.horizontalPadding = 6
             tab.frame = NSRect(x: 14 + 52 * CGFloat(index), y: 12, width: 51, height: 28)
             tab.tint = selected ? Ink.paper : .clear
             tab.contentTintColor = selected ? Ink.text : Self.headerInk
@@ -268,8 +275,10 @@ private final class WidgetCard: NSView {
         if entries.isEmpty {
             let button = Pill(tasks ? "新建第一项待办" : "新建第一条备忘",
                               symbol: tasks ? "checklist" : "square.and.pencil") { _ in send(.create) }
-            button.frame = NSRect(x: (width - 166) / 2, y: top + (bounds.height - top - 38) / 2,
-                                  width: 166, height: 38)
+            let buttonWidth = min(width - 28, max(166, ceil(button.fittingSize.width)))
+            button.frame = NSRect(x: floor((width - buttonWidth) / 2),
+                                  y: top + (bounds.height - top - 38) / 2,
+                                  width: buttonWidth, height: 38)
             button.tint = Ink.select
             button.contentTintColor = Ink.honey
             addSubview(button)

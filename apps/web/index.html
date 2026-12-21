@@ -4,6 +4,16 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#f4f5f6" />
+    <script>
+      ;(() => {
+        try {
+          const m = localStorage.getItem('jotfinch.theme')
+          const d = m === 'dark' || (m !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+          if (m === 'light' || m === 'dark') document.documentElement.dataset.theme = m
+          document.querySelector('meta[name="theme-color"]')?.setAttribute('content', d ? '#191a1b' : '#f4f5f6')
+        } catch {}
+      })()
+    </script>
     <title>Jotfinch · 备忘录</title>
     <link rel="icon" href="/finch.svg" />
     <link rel="manifest" href="/site.webmanifest" />
@@ -14,11 +24,10 @@
       <div id="scrim"></div>
       <aside id="sidebar">
         <div class="brand">
-          <img src="/finch.svg" alt="" />Jotfinch<button
-            data-icon="sidebar"
-            data-action="sidebar"
-            title="收起边栏"
-          ></button>
+          <img src="/finch.svg" alt="" />Jotfinch<span class="brand-actions"
+            ><button id="theme-toggle" data-action="theme" title="外观主题"></button
+            ><button data-icon="sidebar" data-action="sidebar" title="收起边栏"></button
+          ></span>
         </div>
         <nav id="inbox" aria-label="备忘录分类"></nav>
         <div class="folder-head">

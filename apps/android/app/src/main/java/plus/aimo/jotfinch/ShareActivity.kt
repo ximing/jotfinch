@@ -75,8 +75,15 @@ class ShareActivity : Activity() {
     private var generation = 0
     private var writing = false
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase.withThemeMode())
+    }
+
     override fun onCreate(state: Bundle?) {
+        applyActivityTheme()
         super.onCreate(state)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        applySystemBars()
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         input = runCatching { Incoming.read(intent) }.getOrNull() ?: run {
             toast("请选择文字、链接或可读取的图片")
@@ -105,7 +112,6 @@ class ShareActivity : Activity() {
             }, MATCH)
         }
         val container = ScrollView(this).apply { addView(body) }
-        WindowCompat.setDecorFitsSystemWindows(window, false)
         ViewCompat.setOnApplyWindowInsetsListener(container) { view, insets ->
             val p = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(p.left, p.top, p.right, p.bottom)

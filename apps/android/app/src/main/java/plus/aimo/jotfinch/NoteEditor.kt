@@ -58,7 +58,7 @@ fun sampledImage(path: String, limit: Int): Bitmap? {
 class NoteEditor(context: Context, private val app: FinchApp) : EditText(context) {
     private val density = resources.displayMetrics.density
     private fun dp(n: Int) = (density * n).toInt()
-    private val amber = context.getColor(R.color.amber)
+    private val amber = context.accent
     private val brush = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tick = Path()
     private val cache = LruCache<String,Bitmap>(5)

@@ -121,10 +121,14 @@ final class NoteSheet: Paper {
         actions.frame = NSRect(x: bounds.width-inset-width, y: bounds.height - header + (header-30)/2, width: width, height: 30)
         let leading = showsBack ? 46 : inset
         let footer: CGFloat = compact ? 29 : 48
+        let attachWidth: CGFloat
         if !compact {
             back.isHidden = !showsBack
             back.frame = NSRect(x:8,y:bounds.height-header+(header-30)/2,width:30,height:30)
-            attach.frame = NSRect(x:bounds.width-134,y:9,width:118,height:31)
+            attachWidth = max(106, ceil(attach.fittingSize.width))
+            attach.frame = NSRect(x:bounds.width-16-attachWidth,y:9,width:attachWidth,height:31)
+        } else {
+            attachWidth = 0
         }
         let timeWidth = max(0,bounds.width-leading-width-inset-5)
         stamp.isHidden = timeWidth < 94 && !compact
@@ -141,7 +145,8 @@ final class NoteSheet: Paper {
         }
         body.fitImages()
         if clip.bounds.minX != 0 { clip.scroll(to:NSPoint(x:0,y:clip.bounds.minY)) }
-        status.frame = NSRect(x:inset,y:(footer-16)/2,width:max(0,bounds.width-inset-(compact ? inset : 144)),height:16)
+        let statusRight = compact ? inset : (16 + attachWidth + 10)
+        status.frame = NSRect(x:inset,y:(footer-16)/2,width:max(0,bounds.width-inset-statusRight),height:16)
         placeholder.frame = NSRect(x: body.textContainerInset.width+5, y:scroll.frame.maxY - (compact ? 34:50), width:bounds.width-80,height:compact ? 24 : 32)
     }
 
@@ -186,9 +191,12 @@ final class NoteSheet: Paper {
         desk.image = icon(compact ? "xmark" : (onDesk ? "rectangle.on.rectangle.fill" : "rectangle.on.rectangle"))
         desk.toolTip = onDesk ? "从桌面移除" : "贴到桌面"
         if !compact {
-            attach.title = onDesk ? "  从桌面移除" : "  贴到桌面"
+            let nextTitle = onDesk ? "从桌面移除" : "贴到桌面"
+            let titleChanged = attach.title != nextTitle
+            attach.title = nextTitle
             attach.image = icon(onDesk ? "rectangle.on.rectangle.fill" : "rectangle.on.rectangle",size:14)
             attach.isEnabled = !note.deleted && note.hasContent
+            if titleChanged { needsLayout = true }
         }
         for case let tool as Tool in actions.arrangedSubviews {
             tool.isEnabled = !note.deleted || tool === trash || tool === versions

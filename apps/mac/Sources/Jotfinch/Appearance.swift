@@ -1,5 +1,27 @@
 import AppKit
 
+enum ThemeMode: String, CaseIterable {
+    case system
+    case light
+    case dark
+
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    var appearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 enum Ink {
     static func color(_ light: Int, _ dark: Int) -> NSColor {
         NSColor(name: nil) { appearance in
@@ -103,11 +125,158 @@ extension NSView {
     }
 }
 
+final class PillCell: NSButtonCell {
+    var horizontalPadding: CGFloat = 14
+    var iconSpacing: CGFloat = 6
+
+    private func measuredTitleSize() -> NSSize {
+        let activeFont = font ?? .systemFont(ofSize: 13, weight: .medium)
+        let size = (title as NSString).size(withAttributes: [.font: activeFont])
+        return NSSize(width: ceil(size.width), height: ceil(size.height))
+    }
+
+    func layoutRects(for bounds: NSRect) -> (image: NSRect, title: NSRect) {
+        let hasImage = image != nil && imagePosition != .noImage
+        let hasTitle = !title.isEmpty && imagePosition != .imageOnly
+        let imageSize = hasImage ? (image?.size ?? .zero) : .zero
+        let titleSize = hasTitle ? measuredTitleSize() : .zero
+        let imageY = bounds.minY + round(bounds.height - imageSize.height) / 2
+        let titleY = bounds.minY + round(bounds.height - titleSize.height) / 2
+
+        if hasImage && hasTitle {
+            let pad = horizontalPadding
+            let gap = iconSpacing
+            let available = max(0, bounds.width - pad * 2)
+            let maxTitleWidth = max(0, available - imageSize.width - gap)
+            let titleWidth = min(titleSize.width, maxTitleWidth)
+            let groupWidth = imageSize.width + gap + titleWidth
+            let startX: CGFloat
+            switch alignment {
+            case .left:
+                startX = bounds.minX + pad
+            case .right:
+                startX = max(bounds.minX + pad, bounds.maxX - pad - groupWidth)
+            default:
+                startX = bounds.minX + max(pad, round(bounds.width - groupWidth) / 2)
+            }
+            let imgRect = NSRect(x: startX, y: imageY, width: imageSize.width, height: imageSize.height)
+            let ttlX = imgRect.maxX + gap
+            let clampedTitleWidth = min(titleWidth, max(0, bounds.maxX - pad - ttlX))
+            let ttlRect = NSRect(x: ttlX, y: titleY, width: clampedTitleWidth, height: titleSize.height)
+            return (imgRect, ttlRect)
+        } else if hasImage {
+            let imgX = bounds.minX + round(bounds.width - imageSize.width) / 2
+            let imgRect = NSRect(x: imgX, y: imageY, width: imageSize.width, height: imageSize.height)
+            return (imgRect, .zero)
+        } else if hasTitle {
+            let pad = horizontalPadding
+            let available = max(0, bounds.width - pad * 2)
+            let titleWidth = min(titleSize.width, available)
+            let ttlX: CGFloat
+            switch alignment {
+            case .left:
+                ttlX = bounds.minX + pad
+            case .right:
+                ttlX = max(bounds.minX + pad, bounds.maxX - pad - titleWidth)
+            default:
+                ttlX = bounds.minX + max(pad, round(bounds.width - titleWidth) / 2)
+            }
+            let clampedTitleWidth = min(titleWidth, max(0, bounds.maxX - pad - ttlX))
+            let ttlRect = NSRect(x: ttlX, y: titleY, width: clampedTitleWidth, height: titleSize.height)
+            return (.zero, ttlRect)
+        }
+        return (.zero, .zero)
+    }
+
+    override func imageRect(forBounds rect: NSRect) -> NSRect {
+        layoutRects(for: rect).image
+    }
+
+    override func titleRect(forBounds rect: NSRect) -> NSRect {
+        layoutRects(for: rect).title
+    }
+
+    override func cellSize(forBounds rect: NSRect) -> NSSize {
+        let hasImage = image != nil && imagePosition != .noImage
+        let hasTitle = !title.isEmpty && imagePosition != .imageOnly
+        let imageSize = hasImage ? (image?.size ?? .zero) : .zero
+        let titleSize = hasTitle ? measuredTitleSize() : .zero
+        let width: CGFloat
+        if hasImage && hasTitle {
+            width = horizontalPadding * 2 + imageSize.width + iconSpacing + titleSize.width
+        } else if hasImage {
+            width = horizontalPadding * 2 + imageSize.width
+        } else if hasTitle {
+            width = horizontalPadding * 2 + titleSize.width
+        } else {
+            width = horizontalPadding * 2
+        }
+        let height = max(24, max(imageSize.height, titleSize.height) + 8)
+        return NSSize(width: min(rect.width, ceil(width)), height: min(rect.height, ceil(height)))
+    }
+
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        let layout = layoutRects(for: cellFrame)
+        let baseTint = (controlView as? NSButton)?.contentTintColor ?? Ink.text
+        let alpha: CGFloat = isEnabled ? 1 : 0.45
+
+        if let image, !layout.image.isEmpty {
+            if image.isTemplate, let ctx = NSGraphicsContext.current?.cgContext {
+                let layerRect = layout.image.insetBy(dx: -1, dy: -1)
+                NSGraphicsContext.saveGraphicsState()
+                ctx.setAlpha(alpha)
+                ctx.beginTransparencyLayer(in: layerRect, auxiliaryInfo: nil)
+                image.draw(in: layout.image, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                baseTint.setFill()
+                layerRect.fill(using: .sourceIn)
+                ctx.endTransparencyLayer()
+                NSGraphicsContext.restoreGraphicsState()
+            } else {
+                image.draw(in: layout.image, from: .zero, operation: .sourceOver, fraction: alpha, respectFlipped: true, hints: nil)
+            }
+        }
+
+        if !layout.title.isEmpty {
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = lineBreakMode
+            style.alignment = .left
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font ?? NSFont.systemFont(ofSize: 13, weight: .medium),
+                .foregroundColor: isEnabled ? baseTint : baseTint.withAlphaComponent(alpha),
+                .paragraphStyle: style
+            ]
+            (title as NSString).draw(in: layout.title, withAttributes: attrs)
+        }
+    }
+}
+
 /// A flat AppKit button with its native keyboard and accessibility behavior.
 final class Pill: NSButton {
+    override class var cellClass: AnyClass? {
+        get { PillCell.self }
+        set {}
+    }
+
+    private var pillCell: PillCell? { cell as? PillCell }
     var tint = NSColor.clear { didSet { needsDisplay = true } }
     var radius: CGFloat = 100
     var border = NSColor.clear
+    var horizontalPadding: CGFloat {
+        get { pillCell?.horizontalPadding ?? 14 }
+        set {
+            pillCell?.horizontalPadding = newValue
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
+    var iconSpacing: CGFloat {
+        get { pillCell?.iconSpacing ?? 6 }
+        set {
+            pillCell?.iconSpacing = newValue
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
     private var callback: ((Pill) -> Void)?
     convenience init(_ text: String, symbol: String? = nil, help: String? = nil,
                      size: CGFloat = 13, action: @escaping (Pill) -> Void) {
@@ -117,13 +286,16 @@ final class Pill: NSButton {
         self.action = #selector(performAction)
         isBordered = false
         bezelStyle = .accessoryBarAction
-        title = symbol != nil && !text.isEmpty ? "  " + text : text
+        alignment = .center
+        title = text
         font = .systemFont(ofSize:size, weight:.medium)
         contentTintColor = Ink.text
         cell?.lineBreakMode = .byTruncatingTail
         if let symbol {
             image = icon(symbol,help ?? text,size:size+1)
             imagePosition = text.isEmpty ? .imageOnly : .imageLeft
+        } else {
+            imagePosition = .noImage
         }
         if let help { toolTip = help; setAccessibilityLabel(help) }
     }
@@ -132,7 +304,7 @@ final class Pill: NSButton {
     override func draw(_ dirtyRect: NSRect) {
         let r = min(radius,bounds.height/2)
         let path = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:r,yRadius:r)
-        (isHighlighted ? Ink.track : tint).setFill()
+        (isHighlighted && isEnabled ? Ink.track : tint).setFill()
         path.fill()
         border.setStroke()
         path.stroke()
