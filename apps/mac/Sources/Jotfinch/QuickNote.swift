@@ -74,7 +74,13 @@ final class QuickHotKey {
         if result != noErr { throw ShortcutError.unavailable }
     }
 
-    func apply(_ shortcut: QuickShortcut) throws {
+    func save(_ shortcut: QuickShortcut) throws {
+        let data = try JSONEncoder().encode(shortcut)
+        try apply(shortcut)
+        UserDefaults.standard.set(data,forKey:Self.preference)
+    }
+
+    private func apply(_ shortcut: QuickShortcut) throws {
         if !shortcut.enabled { stop(); selection = shortcut; return }
         guard let next = shortcut.registration else { throw ShortcutError.unavailable }
         if isActive && shortcut == selection { return }
@@ -105,36 +111,6 @@ final class QuickHotKey {
     func stop() {
         if let key { UnregisterEventHotKey(key); self.key = nil }
         if let handler { RemoveEventHandler(handler); self.handler = nil }
-    }
-
-    func configure(persist: Bool) {
-        let alert = NSAlert()
-        alert.messageText = "全局速记快捷键"
-        alert.informativeText = "启用后，Jotfinch 运行时可以在其他应用中呼出速记窗口。若与其他应用冲突，请换一个组合。"
-        let view = NSView(frame:NSRect(x:0,y:0,width:320,height:68))
-        let enabled = NSButton(checkboxWithTitle:"启用全局快捷键",target:nil,action:nil)
-        enabled.state = isActive ? .on : .off
-        enabled.frame = NSRect(x:0,y:37,width:300,height:24)
-        let mods = NSPopUpButton(frame:NSRect(x:0,y:1,width:142,height:30))
-        mods.addItems(withTitles:QuickShortcut.combinations.map(\.0))
-        mods.selectItem(withTitle:selection.combination)
-        mods.setAccessibilityLabel("修饰键")
-        let letter = NSPopUpButton(frame:NSRect(x:150,y:1,width:86,height:30))
-        letter.addItems(withTitles:QuickShortcut.keys.map(\.0))
-        letter.selectItem(withTitle:selection.key)
-        letter.setAccessibilityLabel("字母或数字")
-        for control in [enabled,mods,letter] { view.addSubview(control) }
-        alert.accessoryView = view
-        alert.addButton(withTitle:"完成")
-        alert.addButton(withTitle:"取消")
-        while alert.runModal() == .alertFirstButtonReturn {
-            let shortcut = QuickShortcut(enabled:enabled.state == .on,key:letter.title,combination:mods.title)
-            do {
-                try apply(shortcut)
-                if persist { UserDefaults.standard.set(try JSONEncoder().encode(shortcut),forKey:Self.preference) }
-                return
-            } catch { alert.informativeText = error.localizedDescription }
-        }
     }
 }
 

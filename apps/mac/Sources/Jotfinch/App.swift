@@ -8,6 +8,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let quickKey = QuickHotKey()
     private var quickPanel: QuickPanel?
     private var quickMenuItem: NSMenuItem?
+    private(set) var settingsWindow: SettingsWindow?
+    private var localStartup = false
+    private var localShortcut = QuickShortcut()
+    private var useSystemPreferences: Bool { main != nil && !isolated }
     private(set) var store: Store
     private(set) var sync: Sync
     private(set) var profile: Profile?
@@ -56,11 +60,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
-        quickKey.action = { [weak self] in self?.quickNote() }
-        if !isolated {
-            do { try quickKey.restore(); updateQuickMenu() }
-            catch { fail(error) }
-        }
         main = NSWindow(contentRect:NSRect(x:0,y:0,width:1070,height:690),
                         styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         main.title = "Jotfinch"
@@ -70,6 +69,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         main.backgroundColor = Ink.pane
         main.minSize = NSSize(width:340,height:466)
         main.isReleasedWhenClosed = false
+        quickKey.action = { [weak self] in self?.quickNote() }
+        if useSystemPreferences {
+            do { try quickKey.restore(); updateQuickMenu() }
+            catch { fail(error) }
+        }
         if let saved = try? Profile.selected(in:root) {
             do {
                 let active = try Store(at:saved.directory(inside:root))
@@ -134,7 +138,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
 
-    func applicationDidBecomeActive(_ notification: Notification) { sync.wake() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        sync.wake()
+        settingsWindow?.refresh()
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { panels.isEmpty && !desktopWidget.isVisible && !quickKey.isActive }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -152,6 +159,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func showStatus(_ message: String) {
         status = message
+        settingsWindow?.refreshStatus()
         if !benchmarking { desktopWidget.refresh() }
         for sheet in sheets {
             sheet.setStatus(failedSave[sheet.note.id] == nil ? message : "本机保存失败 · 请立即复制正文")
@@ -255,7 +263,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             catch { fail(error) }
         }
         for sheet in sheets where sheet.note.id == id { sheet.updateToolbar() }
-        library.updateDesktop()
+        settingsWindow?.refresh()
     }
 
     func float(_ note: Note) {
@@ -276,13 +284,34 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         win.makeFirstResponder(editor.body)
     }
 
+    // Let an active Settings window sit in front of the floating quick note
+    // without changing the draft's own level or hiding the draft.
+    private var settingsLevel: NSWindow.Level {
+        guard let quickPanel, quickPanel.isVisible else { return .normal }
+        return quickPanel.level
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard let window = notification.object as? SettingsWindow, window.level != settingsLevel else { return }
+        window.level = settingsLevel
+        window.orderFront(nil)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        (notification.object as? SettingsWindow)?.level = .normal
+    }
+
     func windowWillClose(_ notification: Notification) {
         if let win = notification.object as? NSWindow {
             if let sheet = win.contentView as? NoteSheet {
                 sheet.body.closePreview()
                 if sheet.scope == scope { store.leaveNote(sheet.note.id) }
             }
-            if win === quickPanel { quickPanel = nil }
+            if win === quickPanel {
+                quickPanel = nil
+                settingsWindow?.level = .normal
+            }
+            if win === settingsWindow { settingsWindow = nil }
             detached = detached.filter { $0.value !== win }
         }
     }
@@ -325,18 +354,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func desktopMenu() -> NSMenu {
         let menu = NSMenu()
-        if library.editorVisible {
+        let current = scope
+        if main?.isVisible == true, library.editorVisible {
             let n = library.editor.note
             if !n.deleted, n.hasContent {
                 menu.addItem(Choice(panels[n.id] == nil ? "将当前备忘贴到桌面" : "从桌面移除当前备忘") { [weak self] in
-                    self?.library.editor.toggleDesktop()
+                    guard let self, self.scope == current, self.library.editor.note.id == n.id else { return }
+                    self.library.editor.toggleDesktop()
                 })
             }
         }
         if panels.isEmpty {
             menu.addItem(NSMenuItem(title:"还没有桌面便签",action:nil,keyEquivalent:""))
         } else {
-            menu.addItem(.separator())
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
             for id in panels.keys.sorted() {
                 guard let sheet = panels[id]?.contentView as? NoteSheet else { continue }
                 let note = NSMenuItem(title:String(sheet.note.title.prefix(24)),action:nil,keyEquivalent:"")
@@ -352,7 +383,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         menu.addItem(.separator())
-        menu.addItem(Choice("新建桌面便签…") { [weak self] in self?.newDesktopNote() })
+        menu.addItem(Choice("新建桌面便签…") { [weak self] in
+            if self?.scope == current { self?.newDesktopNote() }
+        })
         return menu
     }
 
@@ -493,6 +526,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         failedSave.removeAll()
         if let next, let token { try Credentials.update(next.credential,key:token) }
         try Profile.select(next,in:root)
+        // Settings may have been reopened while the browser was authenticating.
+        if let settingsWindow {
+            main.makeKeyAndOrderFront(nil)
+            settingsWindow.close()
+        }
         refresh?.invalidate()
         for sheet in sheets { sheet.body.closePreview() }
         imageIndex.stop()
@@ -537,6 +575,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func signIn(_ address: String, switching: Bool) {
+        main.makeKeyAndOrderFront(nil)
+        settingsWindow?.close()
         login?.stop()
         login = LoginController(window:main) { [weak self] result in
             guard let self else { return }
@@ -555,7 +595,43 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } catch { login = nil; fail(error) }
     }
 
-    @objc func configure() {
+    @objc func showSettings() {
+        if let settingsWindow {
+            settingsWindow.refresh()
+        } else {
+            settingsWindow = SettingsWindow(host:self)
+            settingsWindow?.delegate = self
+        }
+        settingsWindow?.level = settingsLevel
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    var settingsStatus: String {
+        guard failedSave.isEmpty else { return "本机保存失败" }
+        if profile == nil, status == "仅存本机" || status == "已存本机" {
+            return "这里的备忘不会随账号同步"
+        }
+        return status
+    }
+
+    var startsAtLogin: Bool {
+        useSystemPreferences ? SMAppService.mainApp.status == .enabled : localStartup
+    }
+
+    func setStartsAtLogin(_ enabled: Bool) throws {
+        guard useSystemPreferences else { localStartup = enabled; return }
+        guard enabled != startsAtLogin else { return }
+        let service = SMAppService.mainApp
+        if enabled {
+            if service.status != .requiresApproval { try service.register() }
+            if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        } else {
+            try service.unregister()
+        }
+    }
+
+    func configure() {
+        let current = scope
         let alert = NSAlert()
         alert.messageText = profile?.user.display ?? "统一登录"
         if let profile {
@@ -563,26 +639,21 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else {
             alert.informativeText = "通过系统浏览器登录，自动同步你的个人备忘录。本机空间独立保留，原有内容不会自动上传。"
         }
-        let fields = NSView(frame:NSRect(x:0,y:0,width:350,height:95))
-        let address = NSTextField(frame:NSRect(x:0,y:36,width:350,height:25))
+        let fields = NSView(frame:NSRect(x:0,y:0,width:350,height:55))
+        let address = NSTextField(frame:NSRect(x:0,y:0,width:350,height:25))
+        address.setAccessibilityLabel("服务地址")
         address.stringValue = profile?.service.absoluteString ?? Service.defaultAddress
         let first = label("服务地址",12)
-        first.frame = NSRect(x:0,y:66,width:320,height:18)
-        let autostart = NSButton(checkboxWithTitle:"登录时启动 Jotfinch",target:nil,action:nil)
-        autostart.frame = NSRect(x:0,y:0,width:326,height:26)
-        let enabled = SMAppService.mainApp.status == .enabled
-        autostart.state = enabled ? .on : .off
-        [first,address,autostart].forEach { fields.addSubview($0) }
+        first.frame = NSRect(x:0,y:30,width:320,height:18)
+        fields.addSubview(first)
+        fields.addSubview(address)
         alert.accessoryView = fields
         alert.addButton(withTitle:profile == nil ? "统一登录" : "切换账号")
-        alert.addButton(withTitle:"完成")
+        alert.addButton(withTitle:"取消")
         if profile != nil { alert.addButton(withTitle:"退出登录") }
         let result = alert.runModal()
+        guard current == scope else { return }
         do {
-            if enabled != (autostart.state == .on) {
-                if enabled { try SMAppService.mainApp.unregister() }
-                else { try SMAppService.mainApp.register() }
-            }
             if result == .alertThirdButtonReturn {
                 login?.stop()
                 login = nil
@@ -600,11 +671,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func updateQuickMenu() {
-        quickMenuItem?.title = quickKey.isActive ? "速记窗口   " + quickKey.selection.name : "速记窗口"
+        quickMenuItem?.title = quickShortcut.enabled ? "速记窗口   " + quickShortcut.name : "速记窗口"
     }
 
-    @objc func configureQuickNote() {
-        quickKey.configure(persist:!isolated)
+    var quickShortcut: QuickShortcut { useSystemPreferences ? quickKey.selection : localShortcut }
+
+    func setQuickShortcut(_ shortcut: QuickShortcut) throws {
+        if useSystemPreferences {
+            try quickKey.save(shortcut)
+        } else {
+            guard !shortcut.enabled || shortcut.registration != nil else { throw ShortcutError.unavailable }
+            localShortcut = shortcut
+        }
         updateQuickMenu()
     }
 
@@ -636,7 +714,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func toggleWidget() { desktopWidget.toggle() }
     func widgetVisibilityChanged() {
         widgetMenuItem?.title = widgetActionTitle
-        library?.updateDesktop()
+        settingsWindow?.refresh()
     }
     @objc func newChecklist() { main.makeKeyAndOrderFront(nil); library.new(checklist:true) }
     @objc func newNote() { main.makeKeyAndOrderFront(nil); library.new() }
@@ -671,8 +749,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let app = group("Jotfinch")
         app.addItem(withTitle:"关于 Jotfinch",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
-        own(app,"全局速记快捷键…",#selector(configureQuickNote),"")
-        own(app,"账号与同步…",#selector(configure),",")
+        app.addItem(.separator())
+        own(app,"设置…",#selector(showSettings),",")
         app.addItem(.separator())
         app.addItem(withTitle:"隐藏 Jotfinch",action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
         app.addItem(withTitle:"退出 Jotfinch",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
@@ -741,6 +819,7 @@ extension App {
     }
 
     func capture(_ prefix: String) {
+        guard isolated else { return }
         let note = library.editor.note
         if panels[note.id] == nil { desktop(note) }
         func save(_ view: NSView?, _ name: String) {
@@ -761,6 +840,13 @@ extension App {
         main.makeFirstResponder(nil)
         resize(1170)
         save(main.contentView,"-wide")
+        showSettings()
+        save(settingsWindow?.contentView,"-settings")
+        NSApp.appearance = NSAppearance(named:.darkAqua)
+        save(settingsWindow?.contentView,"-settings-dark")
+        settingsWindow?.close()
+        save(main.contentView,"-wide-dark")
+        NSApp.appearance = NSAppearance(named:.aqua)
         resize(770)
         save(main.contentView,"-medium")
         resize(386)
@@ -786,7 +872,6 @@ extension App {
         if let sticky = panels[note.id]?.contentView as? NoteSheet {
             sticky.body.toggle(2)
             save(sticky,"-desktop")
-            panels[note.id]?.saveFrame(usingName:framePrefix + note.id)
         }
     }
 }

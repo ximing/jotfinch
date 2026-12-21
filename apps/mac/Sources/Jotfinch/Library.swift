@@ -24,6 +24,7 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
 
     private let sidebar = Paper(Ink.sidebar)
     private let divider = Paper(Ink.line)
+    private let footerDivider = Paper(Ink.line)
     private let list = ImageDropPane(Ink.pane)
     private let shade = Shade(NSColor.black.withAlphaComponent(0.2))
     private let brand = label("Jotfinch",19,Ink.text,weight:.semibold)
@@ -57,21 +58,14 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
     }
     private lazy var memos = Pill("备忘",size:14) { [weak self] _ in self?.showTasks(false) }
     private lazy var todos = Pill("待办",size:14) { [weak self] _ in self?.showTasks(true) }
-    private lazy var settings = Pill(host.profile?.user.display ?? "统一登录",symbol:"person.crop.circle",
-                                    help:"账号与同步") { [weak self] _ in self?.host.configure() }
+    private lazy var settings = Pill("设置",symbol:"gearshape",help:"设置") { [weak self] _ in
+        guard let self else { return }
+        if self.drawer { self.setDrawer(false) }
+        self.host.showSettings()
+    }
     private lazy var create = Pill("",symbol:"plus",help:"新建备忘录",size:22) { [weak self] _ in
         guard let self else { return }
         self.new(checklist:self.tasks)
-    }
-    private lazy var addFolder = Pill("新建文件夹",symbol:"folder.badge.plus",size:14) { [weak self] _ in
-        self?.makeFolder()
-    }
-    private lazy var widget = Pill("添加桌面小组件",symbol:"square.grid.2x2",size:14) { [weak self] _ in
-        self?.host.toggleWidget()
-    }
-    private lazy var desktops = Pill("桌面便签",symbol:"rectangle.on.rectangle") { [weak self] button in
-        guard let self else { return }
-        button.show(self.host.desktopMenu())
     }
 
     // Lifetime is exactly one library/account. Decode only visible photo cards,
@@ -245,15 +239,14 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         editor.goBack = { [weak self] in self?.back() }
         shade.closeDrawer = { [weak self] in self?.setDrawer(false) }
         [list,editor,shade,sidebar,divider].forEach { $0.clipsToBounds = true; addSubview($0) }
-        [brand,closeDrawer,leftScroll,addFolder,widget,desktops,settings].forEach { sidebar.addSubview($0) }
+        [brand,closeDrawer,leftScroll,footerDivider,settings].forEach { sidebar.addSubview($0) }
         [middleScroll,searchBar,listTitle,count,empty,collapse,modes,options,create].forEach { list.addSubview($0) }
         modes.addSubview(memos)
         modes.addSubview(todos)
         searchBar.addSubview(search)
         for pill in [collapse,options,closeDrawer] { pill.tint = Ink.pill }
-        for pill in [addFolder,settings,desktops,widget] { pill.alignment = .left }
-        addFolder.contentTintColor = Ink.honey
-        widget.contentTintColor = Ink.honey
+        settings.alignment = .left
+        settings.contentTintColor = Ink.muted
         create.tint = Ink.check
         create.contentTintColor = .white
         search.isBordered = false
@@ -299,7 +292,6 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
             return self.host.noteMenu(id:self.entries[row].note.id)
         }
         prepareDrops()
-        updateDesktop()
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -329,10 +321,8 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         editor.frame = NSRect(x:editorX,y:0,width:w-editorX,height:h)
         brand.frame = NSRect(x:22,y:h-43,width:side-44,height:28)
         closeDrawer.frame = NSRect(x:16,y:h-47,width:38,height:38)
-        leftScroll.frame = NSRect(x:11,y:156,width:side-22,height:max(0,h-216))
-        addFolder.frame = NSRect(x:21,y:117,width:side-30,height:34)
-        widget.frame = NSRect(x:21,y:81,width:side-30,height:34)
-        desktops.frame = NSRect(x:21,y:46,width:side-30,height:34)
+        leftScroll.frame = NSRect(x:11,y:60,width:side-22,height:max(0,h-120))
+        footerDivider.frame = NSRect(x:21,y:52,width:side-42,height:1)
         settings.frame = NSRect(x:21,y:9,width:side-32,height:34)
         let inset: CGFloat = single ? 16 : 13
         let bar = mid-2*inset
@@ -362,11 +352,6 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         if !drawer { editingFolders = false }
         folders.reloadData()
         needsLayout = true
-    }
-
-    func updateDesktop() {
-        widget.title = "  " + host.widgetActionTitle
-        desktops.title = "  桌面便签  " + String(host.panels.count)
     }
 
     func makeFolder() {
@@ -559,7 +544,10 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
             return cell
         }
         guard let folder = locations[row] else {
-            return FolderHeading(editing:editingFolders,enabled:locations.count > 5) { [weak self] in
+            let canEdit = locations.contains { $0?.editableName != nil }
+            return FolderHeading(editing:editingFolders,canEdit:canEdit,add:{ [weak self] in
+                self?.makeFolder()
+            }) { [weak self] in
                 guard let self else { return }
                 self.editingFolders.toggle()
                 self.folders.reloadData()
@@ -601,23 +589,15 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         } catch { host.fail(error) }
     }
 
-    private func optionsMenu() -> NSMenu {
+    func optionsMenu() -> NSMenu {
         let menu = selectedIDs.count > 1 ? batchMenu() : NSMenu()
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
         menu.addItem(Choice("新建备忘录") { [weak self] in self?.new() })
         menu.addItem(Choice("新建待办") { [weak self] in self?.new(checklist:true) })
         menu.addItem(Choice("新建文件夹…") { [weak self] in self?.makeFolder() })
         if let name = filter.editableName {
             menu.addItem(Choice("重命名文件夹…") { [weak self] in self?.rename(name) })
         }
-        menu.addItem(.separator())
-        menu.addItem(Choice(host.widgetActionTitle) { [weak self] in self?.host.toggleWidget() })
-        let desktop = NSMenuItem(title:"桌面便签",action:nil,keyEquivalent:"")
-        desktop.submenu = host.desktopMenu()
-        menu.addItem(desktop)
-        menu.addItem(Choice("打开速记窗口") { [weak self] in self?.host.quickNote() })
-        menu.addItem(Choice("全局速记快捷键…") { [weak self] in self?.host.configureQuickNote() })
-        menu.addItem(Choice("导出全部备忘为 Markdown…") { [weak self] in self?.host.exportNotes() })
-        menu.addItem(Choice("账号与同步…") { [weak self] in self?.host.configure() })
         return menu
     }
 }

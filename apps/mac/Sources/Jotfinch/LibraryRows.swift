@@ -324,24 +324,27 @@ final class FolderRow: NSTableCellView {
 
 final class FolderHeading: NSTableCellView {
     private let title = label("文件夹",12,Ink.muted,weight:.medium)
-    private var action: (() -> Void)?
-    private lazy var edit = Pill("编辑",help:"编辑文件夹名称") { [weak self] _ in self?.action?() }
+    private let edit: Pill
+    private let create: Pill
     override var isFlipped: Bool { false }
 
-    init(editing: Bool, enabled: Bool, action: @escaping () -> Void) {
+    init(editing: Bool, canEdit: Bool, add: @escaping () -> Void, toggleEditing: @escaping () -> Void) {
+        edit = Pill(editing ? "完成" : "编辑",help:editing ? "完成编辑" : "编辑文件夹名称") { _ in toggleEditing() }
+        create = Pill("",symbol:"plus",help:"新建文件夹") { _ in add() }
         super.init(frame:.zero)
-        self.action = action
-        edit.title = editing ? "完成" : "编辑"
-        edit.isEnabled = enabled
-        edit.contentTintColor = Ink.honey
+        edit.isHidden = !canEdit
+        edit.contentTintColor = editing ? Ink.honey : Ink.muted
+        create.contentTintColor = Ink.honey
         addSubview(title)
         addSubview(edit)
+        addSubview(create)
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func layout() {
         super.layout()
-        title.frame = NSRect(x:11,y:4,width:80,height:19)
-        edit.frame = NSRect(x:bounds.width-46,y:1,width:46,height:26)
+        create.frame = NSRect(x:bounds.width-32,y:0,width:30,height:28)
+        edit.frame = NSRect(x:create.frame.minX-46,y:0,width:44,height:28)
+        title.frame = NSRect(x:11,y:4,width:max(0,edit.frame.minX-16),height:19)
     }
 }
