@@ -353,6 +353,6 @@ jobs:
           set -euo pipefail
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Jotfinch $GITHUB_REF_NAME" --prerelease \
-            --notes "Mac 可从 Finder 粘贴或拖入多张图片，也能直接粘贴截图。新增本机图片文字搜索、可选的全局速记快捷键和拖出图片。Android 支持从系统分享页新建或追加备忘，右滑卡片置顶，左滑移到最近删除。Web 支持多图粘贴和拖放。三端新增图片预览、复制与另存、搜索高亮与定位、批量移动、每篇最多 20 个本机历史版本，以及 Markdown 和原图导出。Mac 安装包使用固定自签证书，未经 Apple 公证。Android APK 使用正式密钥签名，仅支持 arm64-v8a。网页版请访问 [Jotfinch](https://jotfinch.aimo.plus)。自托管请下载 Web 和服务端部署包，安装前可使用 SHA256SUMS 核验文件。构建提交 $GITHUB_SHA。" \
+            --notes "Mac 把账号与同步、全部导出、桌面小组件、便签、登录时启动和速记收进独立的「设置」窗口，也可从「Jotfinch → 设置…」或 ⌘, 打开。侧栏和窄窗底部只保留「设置」，新建文件夹的按钮移到「文件夹」标题旁。「更多」只保留新建、当前文件夹和多选操作。常用动作仍可从「文件」菜单和原快捷键使用。Android、Web 与服务端行为与 0.4.0 相同。Mac 安装包使用固定自签证书，未经 Apple 公证。Android APK 使用正式密钥签名，仅支持 arm64-v8a。网页版请访问 [Jotfinch](https://jotfinch.aimo.plus)。自托管请下载 Web 和服务端部署包，安装前可使用 SHA256SUMS 核验文件。构建提交 $GITHUB_SHA。" \
             Jotfinch-Android.apk Jotfinch-macOS-arm64.dmg Jotfinch-macOS-x86_64.dmg \
             jotfinch-web.zip jotfinch-server.tar.gz SHA256SUMS
