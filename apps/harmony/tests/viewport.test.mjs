@@ -28,3 +28,9 @@ test('multiple folds use the one with most room on both sides', () => {
   assert.equal(projectHinge(view, [vertical, nearEdge], 2).x, 400)
   assert.equal(projectHinge(view, [{ ...vertical, width: 0 }], 2).width, 1)
 })
+
+test('entry ability respects the system rotation lock switch', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8')).module
+  const home = manifest.abilities.find(a => a.name === manifest.mainElement)
+  assert.equal(home.orientation, 'auto_rotation_restricted')
+})

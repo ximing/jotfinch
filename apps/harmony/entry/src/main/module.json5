@@ -15,7 +15,7 @@
       "startWindowIcon": "$media:finch_foreground",
       "startWindowBackground": "$color:window",
       "exported": true,
-      "orientation": "auto_rotation",
+      "orientation": "auto_rotation_restricted",
       "launchType": "singleton",
       "skills": [
         {
