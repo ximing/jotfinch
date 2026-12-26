@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { z } from 'zod'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
-import { choicePage } from './choice.js'
+import { choicePage, returnPage } from './choice.js'
 import type { OidcConfig } from './config.js'
 import type { Store, User } from './store.js'
 import { ApiError } from './model.js'
@@ -303,7 +303,22 @@ export function oidcRoutes(
       const user = await store.account(await identity(cfg, await provider(), flow, code))
       if (flow.native) {
         const ticket = codes.issue({ user, native: flow.native })
-        return reply.redirect(nativeRedirect(flow.native.state, { code: ticket }))
+        const link = nativeRedirect(flow.native.state, { code: ticket })
+        // Huawei Browser may drop a custom-scheme redirect at the end of an
+        // account switch. Offer the same short-lived link as a user gesture.
+        if (flow.native.client === 'android' && /\bOpenHarmony\b/i.test(req.headers['user-agent'] ?? '')) {
+          const nonce = random()
+          return reply
+            .type('text/html; charset=utf-8')
+            .header('Referrer-Policy', 'no-referrer')
+            .header('X-Frame-Options', 'DENY')
+            .header(
+              'Content-Security-Policy',
+              `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+            )
+            .send(returnPage(link, nonce))
+        }
+        return reply.redirect(link)
       }
       const prior = req.cookies[session]
       if (prior) await revoke(prior)

@@ -1,0 +1,17 @@
+.hvigor/
+.arkui-x/
+.preview/
+.cache/
+oh_modules/
+build/
+local.properties
+signing/
+*.cer
+*.p7b
+*.csr
+*.p12
+*.hap
+*.app
+*.hsp
+__pycache__/
+*.pyc

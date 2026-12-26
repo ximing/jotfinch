@@ -142,6 +142,40 @@ test('OIDC binds callback, client choice, claims and native code to a single log
   assert.equal(result.json().user.id, user)
   assert.equal((await exchange()).statusCode, 401)
   assert.equal(await me(), user)
+  // Only OpenHarmony's mobile flow needs a visible fallback after browser redirects.
+  const mobile = '?client=android&state=' + state + '&challenge=' + sha(verifier)
+  const harmony = await app.inject({
+    ...(await start(mobile)),
+    headers: { 'user-agent': 'Mozilla/5.0 (Tablet; OpenHarmony 6.1) HuaweiBrowser' },
+  })
+  assert.equal(harmony.statusCode, 200)
+  assert.equal(harmony.headers.location, undefined)
+  assert.equal(harmony.headers['cache-control'], 'no-store')
+  assert.equal(harmony.headers['referrer-policy'], 'no-referrer')
+  const nonce = harmony.body.match(/<script nonce="([a-zA-Z0-9_-]{43})">/)?.[1]
+  assert.ok(nonce)
+  assert.ok(String(harmony.headers['content-security-policy']).includes(`script-src 'nonce-${nonce}'`))
+  const href = harmony.body.match(/<a id="open" href="([^"]+)">返回 Jotfinch<\/a>/)?.[1]
+  assert.ok(href)
+  const link = new URL(href.replaceAll('&amp;', '&'))
+  assert.equal(link.protocol + '//' + link.host + link.pathname, 'jotfinch://auth/callback')
+  assert.deepEqual([...link.searchParams.keys()], ['state', 'code'])
+  assert.equal(link.searchParams.get('state'), state)
+  assert.ok(!harmony.body.includes(verifier))
+  const handoff = () =>
+    app.inject({
+      method: 'POST',
+      url: '/api/auth/native-exchange',
+      payload: { client: 'android', code: link.searchParams.get('code'), verifier },
+    })
+  assert.equal((await handoff()).json().user.id, user)
+  assert.equal((await handoff()).statusCode, 401)
+  const android = await app.inject({
+    ...(await start(mobile)),
+    headers: { 'user-agent': 'Mozilla/5.0 (Linux; Android 14) HuaweiBrowser' },
+  })
+  assert.equal(android.statusCode, 302)
+  assert.ok(android.headers.location?.startsWith('jotfinch://auth/callback?'))
   const choose = async (choice: 'keep' | 'end') => {
     const form = await app.inject(
       '/api/auth/oidc/start?client=android&switch=1&state=' + state + '&challenge=' + sha(verifier),

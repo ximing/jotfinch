@@ -70,6 +70,10 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - name: HarmonyOS client logic and API interoperability
+        run: |
+          node --test apps/harmony/tests/*.test.mjs apps/harmony/tests/interop.mjs
+          python3 -B apps/harmony/tests/test_sign_device.py
       - name: Package deployment files
         run: |
           set -euo pipefail
