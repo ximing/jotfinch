@@ -1,0 +1,6 @@
+{
+  "layered-image": {
+    "background": "$media:finch_background",
+    "foreground": "$media:finch_foreground"
+  }
+}

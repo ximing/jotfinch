@@ -2,9 +2,9 @@
   "app": {
     "bundleName": "plus.aimo.jotfinchos",
     "vendor": "Aimo",
-    "versionCode": 402,
+    "versionCode": 403,
     "versionName": "0.4.2",
-    "icon": "$media:finch",
+    "icon": "$media:finch_launcher",
     "label": "$string:app_name"
   }
 }

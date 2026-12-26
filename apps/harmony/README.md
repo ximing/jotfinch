@@ -36,7 +36,7 @@
 
 ## 构建与验收
 
-本地安装 DevEco Studio 与 HarmonyOS 6.0.2 SDK。无第三方运行时依赖。应用版本由 [AppScope/app.json5](AppScope/app.json5) 指定，为 0.4.2（402）。entry 的内部包版本按 Hvigor 校验规则独立使用 1.0.0。macOS 下从本目录执行，可通过 `DEVECO_HOME` 指定 DevEco 的 Contents 路径。
+本地安装 DevEco Studio 与 HarmonyOS 6.0.2 SDK。无第三方运行时依赖。应用版本由 [AppScope/app.json5](AppScope/app.json5) 指定，为 0.4.2（403）。entry 的内部包版本按 Hvigor 校验规则独立使用 1.0.0。macOS 下从本目录执行，可通过 `DEVECO_HOME` 指定 DevEco 的 Contents 路径。
 
 ```sh
 bash scripts/build.sh
@@ -44,6 +44,10 @@ BUILD_MODE=release bash scripts/build.sh
 ```
 
 两种模式共用 `entry/build/default/outputs/default/`，每次以最后一次构建为准。这里生成的 `entry-default-unsigned.hap` 需要签名后才能安装。
+
+### 应用图标
+
+应用和入口 Ability 共用 `finch_launcher.json`，引用小雀前景和不透明底色两张 PNG。启动页使用前景 PNG，应用内插图保留 `finch.svg`。更新矢量图后，在本目录用 librsvg 的 `rsvg-convert` 执行 `bash scripts/render-icon.sh`，提交生成的两张 PNG。应用市场上传同一次生成的 `build/store/Jotfinch.png`。常规编译无需安装 librsvg。
 
 ### 真机签名
 
