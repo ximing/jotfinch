@@ -5,8 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 arch=${1:-$(uname -m)}
 case "$arch" in arm64|x86_64) ;; *) echo "Expected arm64 or x86_64" >&2; exit 1 ;; esac
-version=${VERSION:-0.4.2}
-number=${BUILD_NUMBER:-402}
+version=${VERSION:-0.4.3}
+number=${BUILD_NUMBER:-403}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$number" =~ ^[0-9]+$ ]] || exit 2
 widget="$PWD/.build/widgets/$arch/JotfinchWidget.appex"
 exe="$widget/Contents/MacOS/JotfinchWidget"

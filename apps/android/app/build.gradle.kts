@@ -23,8 +23,8 @@ android {
         minSdk = 26
         targetSdk = 35
         testInstrumentationRunner = "plus.aimo.jotfinch.DeviceTests"
-        versionCode = System.getenv("VERSION_CODE")?.toInt() ?: 402
-        versionName = System.getenv("VERSION_NAME") ?: "0.4.2"
+        versionCode = System.getenv("VERSION_CODE")?.toInt() ?: 403
+        versionName = System.getenv("VERSION_NAME") ?: "0.4.3"
     }
     val releaseKey = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
     if (releaseKey != null) {
