@@ -23,7 +23,7 @@ export default class EntryAbility extends UIAbility {
     if (want.action === 'ohos.want.action.sendData' || want.action === 'ohos.want.action.sendMultipleData') {
       const id = ++this.shareId
       try {
-        const draft = await readShare(want)
+        const draft = await readShare(want, this.context.applicationInfo?.name)
         if (this.shareId === id) AppStorage.setOrCreate('incoming', JSON.stringify(draft))
       } catch (_) {
         AppStorage.setOrCreate('entryNotice', '无法读取分享内容，请在原应用重新分享')

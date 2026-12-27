@@ -29,7 +29,17 @@ function transport(inject, overrides = {}, adapters = {}) {
     closeSync: file => fs.closeSync(file.fd ?? file),
     readSync: (fd, bytes) => fs.readSync(fd, new Uint8Array(bytes)),
     writeSync: (fd, bytes) => fs.writeSync(fd, new Uint8Array(bytes)),
-    statSync: fs.fstatSync, accessSync: fs.existsSync, ...overrides
+    statSync: fs.fstatSync, accessSync: fs.existsSync,
+    open: async (p, flags) => ({ fd: fs.openSync(p, flags) }),
+    close: async file => fs.closeSync(file.fd ?? file),
+    read: async (fd, bytes) => fs.readSync(fd, new Uint8Array(bytes)),
+    write: async (fd, bytes) => fs.writeSync(fd, bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes),
+    fsync: async fd => fs.fsyncSync(fd),
+    rename: async (oldPath, newPath) => fs.renameSync(oldPath, newPath),
+    stat: async key => typeof key === 'string' ? fs.statSync(key) : fs.fstatSync(key),
+    access: async p => fs.existsSync(p),
+    unlink: async p => fs.unlinkSync(p),
+    ...overrides
   }
   const http = {
     InterceptorType: { REDIRECTION: 1 },

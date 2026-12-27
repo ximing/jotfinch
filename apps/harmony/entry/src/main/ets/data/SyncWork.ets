@@ -7,10 +7,10 @@ const RETRY = 2
 const NEXT_RETRY = 3
 const RETRY_DELAY = 15000
 
-function job(id: number, space: string, attempt: number = 0): workScheduler.WorkInfo {
+function job(id: number, space: string, attempt: number = 0, bundleName: string = BUNDLE_NAME): workScheduler.WorkInfo {
   const work: workScheduler.WorkInfo = {
     workId: id,
-    bundleName: BUNDLE_NAME,
+    bundleName: bundleName || BUNDLE_NAME,
     abilityName: 'SyncAbility',
     networkType: workScheduler.NetworkType.NETWORK_TYPE_ANY,
     isPersisted: true,
@@ -31,16 +31,18 @@ function isRetry(id: number): boolean {
 
 // The system can deliver only a work ID. Recover its own registration, never
 // infer an account from the current UI. backgroundSync checks the session again.
-export async function resolveSyncWork(work: workScheduler.WorkInfo): Promise<workScheduler.WorkInfo | undefined> {
+export async function resolveSyncWork(work: workScheduler.WorkInfo,
+  bundleName: string = BUNDLE_NAME): Promise<workScheduler.WorkInfo | undefined> {
   const id = work.workId
   if (id !== PERIODIC && !isRetry(id)) return undefined
   const space = work.parameters?.['space']
   if (space !== undefined) return typeof space === 'string' && space ? work : undefined
+  const expectedBundle = bundleName || BUNDLE_NAME
   try {
     const jobs = await workScheduler.obtainAllWorks()
     return jobs.find((registered: workScheduler.WorkInfo) => {
       const owner = registered.parameters?.['space']
-      return registered.workId === id && registered.bundleName === BUNDLE_NAME &&
+      return registered.workId === id && registered.bundleName === expectedBundle &&
         registered.abilityName === 'SyncAbility' && typeof owner === 'string' && !!owner
     })
   } catch (_) {
@@ -51,7 +53,8 @@ export async function resolveSyncWork(work: workScheduler.WorkInfo): Promise<wor
 
 // Do not reuse the ID of a running extension task. Register the next attempt
 // before releasing the current one, and never retry an obsolete session.
-export async function retryWork(previous: workScheduler.WorkInfo, active: () => boolean): Promise<void> {
+export async function retryWork(previous: workScheduler.WorkInfo, active: () => boolean,
+  bundleName: string = ''): Promise<void> {
   const space = previous.parameters?.['space']
   if (!active() || typeof space !== 'string' || !space) return
   try {
@@ -60,7 +63,8 @@ export async function retryWork(previous: workScheduler.WorkInfo, active: () => 
       item.workId !== previous.workId && item.parameters?.['space'] === space)) return
     const prior = Number(previous.parameters?.['attempt'] ?? 0)
     const attempt = Number.isSafeInteger(prior) && prior >= 0 ? Math.min(6, prior + 1) : 1
-    workScheduler.startWork(job(previous.workId === RETRY ? NEXT_RETRY : RETRY, space, attempt))
+    const resolvedBundle = bundleName || previous.bundleName || BUNDLE_NAME
+    workScheduler.startWork(job(previous.workId === RETRY ? NEXT_RETRY : RETRY, space, attempt, resolvedBundle))
   } catch (_) { /* Periodic work is still available when retries are restricted. */ }
 }
 
@@ -74,10 +78,19 @@ export function finishWork(work: workScheduler.WorkInfo): void {
 // Never move a pending one-shot's deadline on each keystroke. Reconcile the
 // latest request after obtainAllWorks, including pause or a switch in flight.
 export class SyncWork {
+  private bundleName: string
   private space: string = ''
   private pending: boolean = false
   private checking: boolean = false
   private checkedAt: number = -1
+
+  constructor(bundleName: string = BUNDLE_NAME) {
+    this.bundleName = bundleName || BUNDLE_NAME
+  }
+
+  setBundleName(bundleName?: string): void {
+    if (bundleName) this.bundleName = bundleName
+  }
 
   async update(space: string, pending: boolean, force: boolean = false): Promise<void> {
     const now = Date.now()
@@ -106,8 +119,8 @@ export class SyncWork {
         }
         workScheduler.stopWork(prior, true)
       }
-      if (this.space && !periodic) workScheduler.startWork(job(PERIODIC, this.space))
-      if (this.space && this.pending && !retry) workScheduler.startWork(job(RETRY, this.space))
+      if (this.space && !periodic) workScheduler.startWork(job(PERIODIC, this.space, 0, this.bundleName))
+      if (this.space && this.pending && !retry) workScheduler.startWork(job(RETRY, this.space, 0, this.bundleName))
       this.checkedAt = Date.now()
     } catch (_) {
       // OS policy can deny background work. Foreground triggers keep running.

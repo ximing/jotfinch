@@ -15,6 +15,7 @@ import { flushWidgetRefresh, refreshAllForms, scheduleWidgetRefresh } from './Wi
 let database: Promise<relationalStore.RdbStore> | undefined
 let foreground: Store | undefined
 const LOGIN = 'jotfinch.login'
+export const DB_CHANGED_EVENT = 'jotfinchChanged'
 
 async function open(context: common.Context): Promise<relationalStore.RdbStore> {
   const config: relationalStore.StoreConfig = {
@@ -57,7 +58,8 @@ export function storeFor(context: common.UIAbilityContext): Store {
 }
 
 export async function backgroundSync(context: common.Context, cancelled: () => boolean = () => false,
-  expectedSpace: string = '', retry: (active: () => boolean) => Promise<void> = async () => {}): Promise<void> {
+  expectedSpace: string = '', retry: (active: () => boolean) => Promise<void> = async () => {},
+  onAbort?: (abort: () => void) => void): Promise<void> {
   const db = await connection(context)
   const meta = new Journal(db, 'device')
   const selected = meta.get('account')
@@ -78,9 +80,15 @@ export async function backgroundSync(context: common.Context, cancelled: () => b
     const token = readSecret(account.key)
     if (!token) return
     const network = new Network(account, token, active)
+    onAbort?.(() => { network.abort() })
     let updated = false
     await network.sync(journal, directory(context, journal.space), () => { updated = true })
-    if (updated) await refreshAllForms(context, db)
+    if (updated) {
+      await refreshAllForms(context, db)
+      try {
+        db.emit(DB_CHANGED_EVENT)
+      } catch (_) { /* Best-effort cross-process refresh notification. */ }
+    }
   } catch (error) {
     if (error instanceof Unauthorized && current()) {
       removeSecret(account.key)
@@ -142,7 +150,7 @@ export class Store {
   running: boolean = false
   flushing: boolean = false
   private release: () => void = () => {}
-  private work: SyncWork = new SyncWork()
+  private work: SyncWork
   private watcher: NetworkWatch = new NetworkWatch()
   private burst: EditBurst = new EditBurst()
   private due: number = 0
@@ -158,6 +166,8 @@ export class Store {
   private journal?: Journal
   private account?: Account
   private token: string = ''
+  private ownerVerified: boolean = false
+  private sessionNet?: Network
   private dir: string = ''
   private message: string = ''
   private lastServer: string = DEFAULT_SERVER
@@ -168,13 +178,16 @@ export class Store {
   private timer: number = -1
   private stream?: http.HttpRequest
   private retryAt: number = 0
+  private streamDelay: number = 1500
   private failures: number = 0
   private epoch: number = 0
   private authEpoch: number = 0
   private again: boolean = false
+  private observingDb: boolean = false
 
   constructor(context: common.UIAbilityContext, localDb?: relationalStore.RdbStore) {
     this.context = context
+    this.work = new SyncWork(context.applicationInfo?.name ?? '')
     if (localDb) {
       this.db = localDb
       this.select(undefined, '')
@@ -183,6 +196,7 @@ export class Store {
 
   bind(context: common.UIAbilityContext): void {
     this.context = context
+    this.work.setBundleName(context.applicationInfo?.name ?? '')
   }
 
   get initialized(): boolean { return !!this.journal }
@@ -237,6 +251,7 @@ export class Store {
     this.cancel()
     this.account = account
     this.token = token
+    this.ownerVerified = false
     this.locked = false
     this.dir = dir
     this.refused = refused
@@ -441,17 +456,52 @@ export class Store {
     }
   }
 
+  private onExternalChange = (): void => {
+    if (!this.running || !this.journal) return
+    this.refused = new Set<string>(this.journal.blocked())
+    this.changed()
+    if (this.token && !this.pausedSync && this.journal.hasWork()) {
+      this.queueWork(true)
+      this.schedule(0)
+    }
+  }
+
+  private startDbWatch(): void {
+    if (this.observingDb || !this.db) return
+    try {
+      this.db.on(DB_CHANGED_EVENT, true, this.onExternalChange)
+      this.observingDb = true
+    } catch (_) { /* Optional when the RDB runtime does not expose IPC observers. */ }
+  }
+
+  private stopDbWatch(): void {
+    if (!this.observingDb || !this.db) return
+    this.observingDb = false
+    try {
+      this.db.off(DB_CHANGED_EVENT, true, this.onExternalChange)
+    } catch (_) { /* Already closed or unsupported. */ }
+  }
+
   start(): void {
     if (this.flushing) this.cancel()
     this.running = true
     if (!this.journal) return
+    this.startDbWatch()
     if (this.account && (this.token || this.locked)) {
       try {
-        this.token = readSecret(this.account.key)
+        const nextToken = readSecret(this.account.key)
+        if (nextToken !== this.token) {
+          this.cancel()
+          this.ownerVerified = false
+        } else if (this.locked) {
+          this.ownerVerified = false
+        }
+        this.token = nextToken
         this.locked = false
       } catch (_) {
         this.cancel()
         this.token = ''
+        this.ownerVerified = false
         this.locked = true
         this.changed()
         return
@@ -461,6 +511,7 @@ export class Store {
       if (!this.running || !this.token || this.pausedSync) return
       this.closeStream()
       this.retryAt = 0
+      this.streamDelay = 1500
       this.mediaRetryAt = 0
       this.failures = 0
       this.schedule(0)
@@ -472,6 +523,7 @@ export class Store {
 
   stop(): void {
     this.running = false
+    this.stopDbWatch()
     this.watcher.stop()
     this.cancel()
   }
@@ -490,13 +542,20 @@ export class Store {
       if (active()) this.cancel()
     })
     const network = new Network(this.account, this.token, active)
+    this.sessionNet = network
     let updated = false
     try {
-      await network.sync(this.current(), this.dir, () => { updated = true })
+      if (!this.ownerVerified) {
+        await network.checkOwner()
+        if (!active()) return
+        this.ownerVerified = true
+      }
+      await network.sync(this.current(), this.dir, () => { updated = true }, false)
       if (updated) await refreshAllForms(this.context, this.db)
     } catch (error) {
       if (active() && error instanceof Unauthorized) this.expire()
     } finally {
+      if (this.sessionNet === network) this.sessionNet = undefined
       if (active()) {
         this.release()
         this.flushing = false
@@ -508,12 +567,15 @@ export class Store {
   private closeStream(): void {
     const req = this.stream
     this.stream = undefined
-    req?.destroy()
+    try {
+      req?.destroy()
+    } catch (_) { /* Already destroyed. */ }
   }
 
   private expire(): void {
     this.cancel()
     this.token = ''
+    this.ownerVerified = false
     this.queueWork(true)
     if (this.account) {
       try {
@@ -537,10 +599,14 @@ export class Store {
     this.transferAgain = false
     this.mediaFailed = false
     this.mediaRetryAt = 0
+    const net = this.sessionNet
+    this.sessionNet = undefined
+    net?.abort()
     this.closeStream()
     this.busy = false
     this.again = false
     this.retryAt = 0
+    this.streamDelay = 1500
     this.failures = 0
     this.message = ''
   }
@@ -558,12 +624,17 @@ export class Store {
   private listen(network: Network, journal: Journal): void {
     if (!this.running || this.stream || this.retryAt > Date.now()) return
     const req: http.HttpRequest = network.events((cursor: number) => {
-      if (this.stream === req && cursor > journal.cursor()) this.schedule(50)
+      if (this.stream !== req) return
+      this.streamDelay = 1500
+      if (cursor > journal.cursor()) this.schedule(50)
     }, () => {
       if (this.stream !== req) return
       this.closeStream()
-      this.retryAt = Date.now() + 30000
-      this.schedule(4000)
+      const jitter = Math.floor(Math.random() * 500)
+      const wait = Math.min(60000, this.streamDelay + jitter)
+      this.streamDelay = Math.min(60000, this.streamDelay * 2)
+      this.retryAt = Date.now() + wait
+      this.schedule(Math.min(4000, wait))
     })
     this.stream = req
   }
@@ -614,23 +685,32 @@ export class Store {
     const epoch = this.epoch
     const active = (): boolean => this.epoch === epoch
     const journal = this.current()
-    const network = new Network(this.account, this.token, active)
+    if (!this.sessionNet) {
+      this.sessionNet = new Network(this.account, this.token, active)
+    }
+    const network = this.sessionNet
     this.busy = true
     this.message = ''
     this.changed()
     let delay = 4000
     try {
+      if (!this.ownerVerified) {
+        await network.checkOwner()
+        if (!active()) return
+        this.ownerVerified = true
+      }
       await network.syncNotes(journal, () => {
         if (active()) {
           this.changed()
           scheduleWidgetRefresh(this.context, this.db)
         }
-      })
+      }, false)
       if (!active()) return
       this.failures = 0
       this.media(network, journal, active)
       this.listen(network, journal)
-      delay = journal.dirty().length ? 500 : (this.stream ? 60000 : 4000)
+      const untilStream = this.retryAt > Date.now() ? this.retryAt - Date.now() : 0
+      delay = journal.dirty().length ? 500 : (this.stream ? 60000 : (untilStream > 0 ? Math.min(4000, untilStream) : 4000))
     } catch (error) {
       if (!active()) return
       this.closeStream()

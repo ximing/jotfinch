@@ -1,15 +1,17 @@
 import { common } from '@kit.AbilityKit'
-import { fileUri } from '@kit.CoreFileKit'
-import { copyPhoto, savePhoto } from './Transfer'
+import { image } from '@kit.ImageKit'
+import { copyPhoto, decodePreview, savePhoto } from './Transfer'
 import { Block, Note, Version } from '../data/Model'
 import { palette } from '../pages/Palette'
 import { initialPhoto, PhotoFrame, PhotoGeometry } from './PhotoGeometry'
 import { savedTime } from '../pages/Library'
 import { plain } from '../data/LibraryIndex'
 
+const VIEWER_MAX_SIDE = 2048
+
 @Component
 export struct PhotoViewer {
-  @Prop path: string
+  @Prop @Watch('reload') path: string
   valid: () => boolean = () => false
   close: () => void = () => {}
   @StorageProp('insetTop') private insetTop: number = 0
@@ -18,8 +20,58 @@ export struct PhotoViewer {
   @StorageProp('insetRight') private insetRight: number = 0
   @State private frame: PhotoFrame = initialPhoto()
   @State private failed: boolean = false
+  @State private bitmap: image.PixelMap | undefined = undefined
   private geometry: PhotoGeometry = new PhotoGeometry()
   private from: PhotoFrame = initialPhoto()
+  private loadGen: number = 0
+
+  aboutToAppear(): void {
+    this.reload()
+  }
+
+  aboutToDisappear(): void {
+    this.loadGen++
+    this.releaseBitmap()
+  }
+
+  private releaseBitmap(): void {
+    const current = this.bitmap
+    this.bitmap = undefined
+    current?.release().catch(() => {})
+  }
+
+  private reload(): void {
+    const gen = ++this.loadGen
+    this.failed = false
+    this.frame = initialPhoto()
+    this.releaseBitmap()
+    if (!this.path) {
+      this.failed = true
+      return
+    }
+    decodePreview(this.path, VIEWER_MAX_SIDE).then(async (pixelMap: image.PixelMap) => {
+      if (gen !== this.loadGen) {
+        pixelMap.release().catch(() => {})
+        return
+      }
+      try {
+        const info = await pixelMap.getImageInfo()
+        if (gen !== this.loadGen) {
+          pixelMap.release().catch(() => {})
+          return
+        }
+        this.geometry.imageWidth = info.size.width
+        this.geometry.imageHeight = info.size.height
+        this.bitmap = pixelMap
+        this.clamp()
+      } catch (_) {
+        pixelMap.release().catch(() => {})
+        if (gen === this.loadGen) this.failed = true
+      }
+    }).catch(() => {
+      if (gen === this.loadGen) this.failed = true
+    })
+  }
 
   private clamp(): void {
     this.frame = this.geometry.move(this.frame.scale, this.frame.x, this.frame.y)
@@ -54,16 +106,19 @@ export struct PhotoViewer {
   build() {
     Column() {
       Stack() {
-        Image(fileUri.getUriFromPath(this.path)).width('100%').height('100%').objectFit(ImageFit.Contain)
-          .draggable(false).scale({ x: this.frame.scale, y: this.frame.scale })
-          .translate({ x: this.frame.x, y: this.frame.y }).accessibilityText('图片，双击或双指缩放')
-          .onComplete((event) => {
-            if (!event || !event.width || !event.height) return
-            this.geometry.imageWidth = event.width
-            this.geometry.imageHeight = event.height
-            this.clamp()
-          })
-          .onError(() => { this.failed = true })
+        if (this.bitmap) {
+          Image(this.bitmap).width('100%').height('100%').objectFit(ImageFit.Contain)
+            .interpolation(ImageInterpolation.High)
+            .draggable(false).scale({ x: this.frame.scale, y: this.frame.scale })
+            .translate({ x: this.frame.x, y: this.frame.y }).accessibilityText('图片，双击或双指缩放')
+            .onComplete((event) => {
+              if (!event || !event.width || !event.height) return
+              this.geometry.imageWidth = event.width
+              this.geometry.imageHeight = event.height
+              this.clamp()
+            })
+            .onError(() => { this.failed = true })
+        }
         if (this.failed) {
           Text('图片尚未下载或已损坏').fontSize(15).fontColor(Color.White)
         }

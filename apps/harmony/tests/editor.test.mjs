@@ -16,6 +16,27 @@ const util = { generateRandomUUID: () => crypto.randomUUID(),
 const systemShare = { getSharedData: async want => ({ getRecords: () => want.records }) }
 export const packaging = { files: new Map(), saves: 0, cleanup: 0 }
 export const picking = { uris: [], options: [], photos: 0 }
+export const clipboard = { data: null, fail: false }
+export const decoding = { width: 40, height: 30, orientation: '', throwOrientation: false, failTransform: false, calls: [], releasedSources: 0, releasedMaps: 0 }
+const fileUri = { getUriFromPath: path => 'file://plus.aimo.jotfinchos' + (path.startsWith('/') ? path : '/' + path) }
+const pasteboard = {
+  MIMETYPE_TEXT_URI: 'text/uri',
+  ShareOption: { INAPP: 0, LOCALDEVICE: 1, CROSSDEVICE: 2 },
+  createData: (mimeType, value) => {
+    let property = { shareOption: 2, localOnly: false }
+    return {
+      mimeType, value,
+      getProperty: () => ({ ...property }),
+      setProperty: next => { property = { ...next } }
+    }
+  },
+  getSystemPasteboard: () => ({
+    setData: async data => {
+      if (clipboard.fail) throw new Error('pasteboard denied')
+      clipboard.data = data
+    }
+  })
+}
 const picker = {
   DocumentSelectOptions: class {},
   DocumentViewPicker: class {
@@ -37,11 +58,37 @@ const fs = {
   open: async uri => ({ fd: uri }), stat: async uri => ({ size: uri.includes('large') ? 11000000 : 32 }),
   read: async (fd, buffer) => { picking.photos++; return fd.includes('partial') ? 1 : buffer.byteLength }, close: async () => {}, OpenMode: { READ_ONLY: 0 }
 }
-const image = { createImageSource: () => ({
-  getImageInfo: async () => ({ size: { width: 40, height: 30 }, mimeType: 'image/jpeg' }),
-  createPixelMap: async () => ({ release: async () => {} }),
-  release: async () => {}
-}) }
+const image = {
+  PropertyKey: { ORIENTATION: 'Orientation' },
+  createImageSource: input => {
+    if (input === 'null-source') return undefined
+    const ops = []
+    return {
+      getImageInfo: async () => ({ size: { width: decoding.width, height: decoding.height }, mimeType: 'image/jpeg' }),
+      getImageProperty: async () => {
+        if (decoding.throwOrientation) throw new Error('no exif')
+        return decoding.orientation
+      },
+      createPixelMap: async options => {
+        const record = { input, options, ops }
+        decoding.calls.push(record)
+        return {
+          ops, options,
+          flip: async (h, v) => {
+            if (decoding.failTransform) throw new Error('flip failed')
+            ops.push(['flip', h, v])
+          },
+          rotate: async angle => {
+            if (decoding.failTransform) throw new Error('rotate failed')
+            ops.push(['rotate', angle])
+          },
+          release: async () => { decoding.releasedMaps++ }
+        }
+      },
+      release: async () => { decoding.releasedSources++ }
+    }
+  }
+}
 `
 const source = [bridges, load('data/Model'), load('editor/Editing'), load('editor/Transfer')].join('\n')
 const core = await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(source)).toString('base64'))
@@ -299,4 +346,101 @@ test('all eight editing tools fit split windows from 272 vp, with horizontal scr
   }
   assert.equal(core.toolWidth(280), 35)
   assert.equal(core.toolWidth(250), 34)
+})
+
+test('search highlight segments cap note-wide hits at 250 and count cross-run matches once', () => {
+  assert.equal(core.MAX_HIGHLIGHTS, 250)
+  const cross = [
+    { text: 'He', bold: false, size: 'm' },
+    { text: 'llo hElLo hello', bold: true, size: 'l' }
+  ]
+  const res = core.highlightSegments(cross, 'hello', 2)
+  assert.equal(res.remaining, 0)
+  assert.equal(res.segments.map(s => s.text).join(''), 'Hello hElLo hello')
+  const highlighted = res.segments.filter(s => s.highlight).map(s => s.text)
+  assert.deepEqual(highlighted, ['He', 'llo', 'hElLo'])
+
+  let remaining = core.MAX_HIGHLIGHTS
+  let hits = 0
+  const many = Array.from({ length: 10 }, () => [{ text: 'a '.repeat(40), bold: false, size: 'm' }])
+  for (const runs of many) {
+    const out = core.highlightSegments(runs, 'a', remaining)
+    remaining = out.remaining
+    hits += out.segments.filter(s => s.highlight).length
+    assert.equal(out.segments.map(s => s.text).join(''), runs[0].text)
+  }
+  assert.equal(hits, 250)
+  assert.equal(remaining, 0)
+})
+
+test('preview decoding downsamples preserving aspect ratio, applies EXIF orientation and releases on error', async () => {
+  assert.deepEqual(core.downsampleSize(4000, 3000, 768), { width: 768, height: 576 })
+  assert.deepEqual(core.downsampleSize(600, 400, 768), { width: 600, height: 400 })
+  assert.deepEqual(core.downsampleSize(8000, 2000, 2048), { width: 2048, height: 512 })
+  assert.deepEqual(core.exifTransform('Top-left'), { flipH: false, flipV: false, rotate: 0 })
+  assert.deepEqual(core.exifTransform('Top-right'), { flipH: true, flipV: false, rotate: 0 })
+  assert.deepEqual(core.exifTransform('Bottom-right'), { flipH: false, flipV: false, rotate: 180 })
+  assert.deepEqual(core.exifTransform('Bottom-left'), { flipH: false, flipV: true, rotate: 0 })
+  assert.deepEqual(core.exifTransform('Left-top'), { flipH: true, flipV: false, rotate: 270 })
+  assert.deepEqual(core.exifTransform('Right-top'), { flipH: false, flipV: false, rotate: 90 })
+  assert.deepEqual(core.exifTransform('Right-bottom'), { flipH: true, flipV: false, rotate: 90 })
+  assert.deepEqual(core.exifTransform('Left-bottom'), { flipH: false, flipV: false, rotate: 270 })
+
+  const d = core.decoding
+  const prevSources = d.releasedSources
+  const prevMaps = d.releasedMaps
+  try {
+    d.width = 4032
+    d.height = 3024
+    d.orientation = 'Right-top'
+    d.throwOrientation = false
+    d.failTransform = false
+    const rotated = await core.decodePreview('/sandbox/photo.jpg', 768)
+    assert.deepEqual(rotated.options, { desiredSize: { width: 768, height: 576 }, editable: true })
+    assert.deepEqual(rotated.ops, [['rotate', 90]])
+    assert.equal(d.releasedSources, prevSources + 1)
+
+    d.orientation = ''
+    d.throwOrientation = true
+    const plainImg = await core.decodePreview('/sandbox/photo.png', 768)
+    assert.deepEqual(plainImg.options, { desiredSize: { width: 768, height: 576 }, editable: false })
+    assert.deepEqual(plainImg.ops, [])
+    assert.equal(d.releasedSources, prevSources + 2)
+
+    d.throwOrientation = false
+    d.orientation = 'Left-top'
+    d.failTransform = true
+    await assert.rejects(core.decodePreview('/sandbox/bad.jpg', 768), /flip failed/)
+    assert.equal(d.releasedMaps, prevMaps + 1)
+    assert.equal(d.releasedSources, prevSources + 3)
+  } finally {
+    d.width = 40
+    d.height = 30
+    d.orientation = ''
+    d.throwOrientation = false
+    d.failTransform = false
+  }
+})
+
+test('copyPhoto writes clipboard URI with ShareOption.LOCALDEVICE so local cross-app paste works', async () => {
+  core.clipboard.data = null
+  core.clipboard.fail = false
+  await core.copyPhoto({ cacheDir: 'cache' }, 'original', () => true)
+  assert.ok(core.clipboard.data)
+  assert.equal(core.clipboard.data.mimeType, 'text/uri')
+  assert.equal(core.clipboard.data.getProperty().shareOption, 1)
+})
+
+test('runtime bundleName protects test builds from self-sandbox share and picker URIs', async () => {
+  const testBundle = 'plus.aimo.jotfinchos.test'
+  const selfUri = 'file://plus.aimo.jotfinchos.test/data/storage/el2/base/files/secret.jpg'
+  const selfUpper = 'file://PLUS.AIMO.JOTFINCHOS.TEST/data/secret.jpg'
+  await assert.rejects(core.readShare({ records: [{ utd: 'general.image', uri: selfUri }] }, testBundle), /无效/)
+  await assert.rejects(core.readShare({ records: [{ utd: 'general.image', uri: selfUpper }] }, testBundle), /无效/)
+  const saved = []
+  const store = fakeStore(saved)
+  await assert.rejects(core.appendShare(store, '', '', { text: '', uris: [selfUri] }, () => true, () => {}, testBundle), /无效/)
+  core.picking.uris = [selfUri]
+  await assert.rejects(core.pickPhotos({ applicationInfo: { name: testBundle } }, store, true, () => true, () => {}), /无效/)
+  assert.deepEqual(saved, [])
 })

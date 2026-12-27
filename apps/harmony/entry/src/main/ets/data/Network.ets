@@ -94,17 +94,38 @@ export function writeImage(path: string, image: ArrayBuffer): void {
   }
 }
 
-function readImage(path: string): ArrayBuffer {
+export async function writeImageAsync(path: string, image: ArrayBuffer): Promise<void> {
+  if (!matches(image)) throw new Error('图片无效或超过 10 MiB')
+  const temp = path + '.' + uuid() + '.part'
   try {
-    const file = fs.openSync(path, fs.OpenMode.READ_ONLY)
+    const file = await fs.open(temp, fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE)
     try {
-      const size = fs.statSync(file.fd).size
+      if (await fs.write(file.fd, image) !== image.byteLength) throw new Error('原图写入不完整')
+      await fs.fsync(file.fd)
+    } finally {
+      await fs.close(file)
+    }
+    await fs.rename(temp, path)
+  } catch (error) {
+    try {
+      if (await fs.access(temp)) await fs.unlink(temp)
+    } catch (_) { /* A failed temporary file is never used as an original. */ }
+    if ((error as BusinessError).code !== undefined) throw new Error('原图保存失败，请检查存储空间')
+    throw new Error((error as Error).message || '原图保存失败')
+  }
+}
+
+async function readImageAsync(path: string): Promise<ArrayBuffer> {
+  try {
+    const file = await fs.open(path, fs.OpenMode.READ_ONLY)
+    try {
+      const size = (await fs.stat(file.fd)).size
       if (size <= 0 || size > IMAGE_LIMIT) throw new Error('图片大小无效')
       const data = new ArrayBuffer(size)
-      if (fs.readSync(file.fd, data) !== size) throw new Error('原图读取不完整')
+      if (await fs.read(file.fd, data) !== size) throw new Error('原图读取不完整')
       return data
     } finally {
-      fs.closeSync(file)
+      await fs.close(file)
     }
   } catch (_) {
     throw new Error('无法读取待上传的原图')
@@ -178,6 +199,8 @@ export class Network {
   private account: Account
   private token: string
   private active: () => boolean
+  private inflight: Set<http.HttpRequest> = new Set<http.HttpRequest>()
+  private aborted: boolean = false
 
   constructor(account: Account, token: string, active: () => boolean = () => true) {
     this.account = account
@@ -185,12 +208,47 @@ export class Network {
     this.active = active
   }
 
+  private releaseRequest(req: http.HttpRequest): void {
+    if (!this.inflight.delete(req)) return
+    try {
+      req.destroy()
+    } catch (_) { /* Already destroyed or torn down by OS. */ }
+  }
+
+  abort(): void {
+    this.aborted = true
+    const pending = Array.from(this.inflight)
+    this.inflight.clear()
+    for (const req of pending) {
+      try {
+        req.destroy()
+      } catch (_) { /* Already destroyed or torn down by OS. */ }
+    }
+  }
+
+  private async send(url: string, opts: http.HttpRequestOptions): Promise<http.HttpResponse> {
+    if (this.aborted || !this.active()) throw new Error('同步已停止')
+    const req = request()
+    this.inflight.add(req)
+    if (this.aborted || !this.active()) {
+      this.releaseRequest(req)
+      throw new Error('同步已停止')
+    }
+    try {
+      return await req.request(url, opts)
+    } catch (_) {
+      throw new Error(this.aborted || !this.active() ? '同步已停止' : '网络请求未完成，请稍后重试')
+    } finally {
+      this.releaseRequest(req)
+    }
+  }
+
   private async api(path: string, body: string = ''): Promise<http.HttpResponse> {
-    if (!this.active()) throw new Error('同步已停止')
+    if (this.aborted || !this.active()) throw new Error('同步已停止')
     const opts = options(body ? http.RequestMethod.POST : http.RequestMethod.GET, this.token, this.account.id)
     if (body) opts.extraData = body
-    const response = await send(this.account.server + '/api/' + path, opts)
-    if (!this.active()) throw new Error('同步已停止')
+    const response = await this.send(this.account.server + '/api/' + path, opts)
+    if (this.aborted || !this.active()) throw new Error('同步已停止')
     if (path !== 'notes' || ![400, 409, 413, 422].includes(response.responseCode)) {
       success(response.responseCode)
     }
@@ -218,7 +276,7 @@ export class Network {
     let buffer = ''
     const decoder = util.TextDecoder.create()
     req.on('dataReceive', (chunk: ArrayBuffer) => {
-      buffer += decoder.decodeToString(new Uint8Array(chunk))
+      buffer += decoder.decodeToString(new Uint8Array(chunk), { stream: true })
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
       if (buffer.length > 1024) buffer = ''
@@ -246,7 +304,7 @@ export class Network {
     const path = imagePath(dir, id)
     if (!mime) {
       try {
-        if (fs.accessSync(path)) return
+        if (await fs.access(path)) return
       } catch (_) {
         throw new Error('暂时无法打开本机图片')
       }
@@ -256,7 +314,7 @@ export class Network {
     const opts = options(mime ? http.RequestMethod.PUT : http.RequestMethod.GET, '', '')
     opts.maxLimit = IMAGE_LIMIT
     if (mime) {
-      const bytes = readImage(path)
+      const bytes = await readImageAsync(path)
       const info: MediaInfo = { id: id, contentType: mime, size: bytes.byteLength }
       signed = await this.api('attachments', JSON.stringify(info))
       const headers: Record<string, string> = { 'Content-Type': mime }
@@ -271,24 +329,24 @@ export class Network {
     if (!url.startsWith(prefix) || !/^[a-zA-Z0-9_-]+$/.test(url.slice(prefix.length))) {
       throw new Error('图片传输地址无效')
     }
-    if (!this.active()) throw new Error('同步已停止')
-    const result = await send(url, opts)
+    if (this.aborted || !this.active()) throw new Error('同步已停止')
+    const result = await this.send(url, opts)
     // A signed image ticket can expire independently of the user session.
     success(result.responseCode, false)
-    if (!this.active()) throw new Error('同步已停止')
-    if (!mime) writeImage(path, result.result as ArrayBuffer)
+    if (this.aborted || !this.active()) throw new Error('同步已停止')
+    if (!mime) await writeImageAsync(path, result.result as ArrayBuffer)
   }
 
-  async sync(journal: Journal, dir: string, updated: () => void): Promise<boolean> {
-    await this.syncNotes(journal, updated)
+  async sync(journal: Journal, dir: string, updated: () => void, verifyOwner: boolean = true): Promise<boolean> {
+    await this.syncNotes(journal, updated, verifyOwner)
     return this.syncMedia(journal, dir, updated)
   }
 
-  async syncNotes(journal: Journal, updated: () => void): Promise<void> {
+  async syncNotes(journal: Journal, updated: () => void, verifyOwner: boolean = true): Promise<void> {
     if (journal.space !== accountSpace(this.account)) throw new Error('账号不匹配')
-    await this.checkOwner()
+    if (verifyOwner) await this.checkOwner()
     for (const id of journal.dirty()) {
-      if (!this.active()) return
+      if (this.aborted || !this.active()) return
       const payload = journal.freeze(id)
       if (!payload) continue
       const reply = await this.api('notes', payload)
@@ -306,18 +364,18 @@ export class Network {
       journal.pull(page)
       if (page.notes.length) updated()
       if (!page.more) break
-    } while (this.active())
+    } while (!this.aborted && this.active())
   }
 
   async syncMedia(journal: Journal, dir: string, updated: () => void): Promise<boolean> {
     if (journal.space !== accountSpace(this.account)) throw new Error('账号不匹配')
     let complete = true
     for (const id of journal.media()) {
-      if (!this.active()) return false
+      if (this.aborted || !this.active()) return false
       try {
         const mime = journal.mime(id)
         await this.transfer(dir, id, mime)
-        if (!this.active()) return false
+        if (this.aborted || !this.active()) return false
         journal.complete(id)
         if (!mime) updated()
       } catch (error) {

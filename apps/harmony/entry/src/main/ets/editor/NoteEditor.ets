@@ -1,11 +1,12 @@
 import { common } from '@kit.AbilityKit'
 import { text } from '@kit.ArkGraphics2D'
 import { EditorPosition } from '../data/Workspace'
-import { fileIo as fs, fileUri } from '@kit.CoreFileKit'
+import { fileIo as fs } from '@kit.CoreFileKit'
+import { image } from '@kit.ImageKit'
 import { Block, makeNote, Note, Run, sameBlocks } from '../data/Model'
 import { Store, storeFor } from '../data/Store'
-import { editorCommand, format, insertPhotos, kind, Point, Positions, replace, styleAt, textOf, toolWidth, withBlocks } from './Editing'
-import { exportZip, pickPhotos } from './Transfer'
+import { editorCommand, format, highlightSegments, insertPhotos, kind, MAX_HIGHLIGHTS, Point, Positions, replace, styleAt, textOf, toolWidth, withBlocks } from './Editing'
+import { decodePreview, exportZip, pickPhotos } from './Transfer'
 import { PhotoViewer } from './Viewer'
 import { dateTime } from '../pages/Library'
 import { palette } from '../pages/Palette'
@@ -17,6 +18,8 @@ const REDO = 'M15 3L21 9L15 15M20 9H10A6 6 0 0 0 10 21H13'
 const PHOTO = 'M5 3H19Q22 3 22 6V18Q22 21 19 21H5Q2 21 2 18V6Q2 3 5 3ZM2 18L8 12L13 17L17 13L22 18M16 7A1.5 1.5 0 1 0 16.1 7Z'
 const BULLET = 'M8 5H21M8 12H21M8 19H21M3 5H4M3 12H4M3 19H4'
 const NUMBER = 'M10 6H21M10 17H21M3 5L5 3V9M3 15C4 12 10 14 6 17L3 20H7'
+const THUMB_MAX_SIDE = 768
+const THUMB_CACHE_LIMIT = 12
 
 interface Snapshot {
   blocks: Block[]
@@ -72,6 +75,7 @@ export struct NoteEditor {
   private scroll: Scroller = new Scroller()
   private revealTimer: number = -1
   private redrawTimer: number = -1
+  private thumbRedrawTimer: number = -1
   private pasted: boolean = false
   private controller: RichEditorController = new RichEditorController()
   private undoStack: Snapshot[] = []
@@ -85,6 +89,11 @@ export struct NoteEditor {
   private typingAt: number = -1
   private missing: string[] = []
   private photoWidth: number = 240
+  private activeQuery: string = ''
+  private thumbs: Map<string, image.PixelMap> = new Map()
+  private loadingThumbs: Set<string> = new Set()
+  private failedThumbs: Set<string> = new Set()
+  private thumbGen: number = 0
 
   aboutToAppear(): void {
     this.session.read = () => {
@@ -100,13 +109,22 @@ export struct NoteEditor {
     }
     this.doc = this.note
     this.positions = new Positions(this.doc.blocks)
+    this.activeQuery = this.query.trim()
   }
 
   aboutToDisappear(): void {
     clearTimeout(this.revealTimer)
     clearTimeout(this.redrawTimer)
+    clearTimeout(this.thumbRedrawTimer)
     this.importId++
+    this.thumbGen++
+    if (this.ready) {
+      try {
+        this.controller.deleteSpans()
+      } catch (_) { /* Controller may already be detached on teardown. */ }
+    }
     this.ready = false
+    this.releaseAllThumbs()
     this.session.composing = () => false
     this.session.read = () => undefined
   }
@@ -125,14 +143,17 @@ export struct NoteEditor {
       if (changed) {
         this.importId++
         this.pasted = false
+        this.failedThumbs.clear()
         this.locate()
       } else this.redraw()
     } else if (this.missing.some((path: string) => this.readable(path))) {
+      this.failedThumbs.clear()
       this.redraw()
     }
   }
 
   private locate(): void {
+    this.activeQuery = this.query.trim()
     if (!this.ready) return
     const saved = this.session.restore
     if (saved && saved.id === this.doc.id) {
@@ -216,7 +237,72 @@ export struct NoteEditor {
     }
   }
 
-  private drawImage(block: Block): void {
+  private openPhoto(path: string): void {
+    this.controller.stopEditing()
+    this.photoPath = path
+    this.photoOwner = this.store.sessionValid()
+    this.photoOpen = true
+  }
+
+  private activeImagePaths(): Set<string> {
+    const paths = new Set<string>()
+    for (const block of this.doc.blocks) {
+      if (block.type === 'image' && block.attachmentId) paths.add(this.store.imagePath(block.attachmentId))
+    }
+    return paths
+  }
+
+  private trimThumbs(inUse: Set<string>): void {
+    if (this.thumbs.size <= THUMB_CACHE_LIMIT) return
+    for (const entry of Array.from(this.thumbs.entries())) {
+      if (this.thumbs.size <= THUMB_CACHE_LIMIT) break
+      if (inUse.has(entry[0])) continue
+      this.thumbs.delete(entry[0])
+      entry[1].release().catch(() => {})
+    }
+  }
+
+  private releaseAllThumbs(): void {
+    this.thumbs.forEach((pixelMap: image.PixelMap) => {
+      pixelMap.release().catch(() => {})
+    })
+    this.thumbs.clear()
+    this.loadingThumbs.clear()
+    this.failedThumbs.clear()
+  }
+
+  private scheduleThumbRedraw(): void {
+    clearTimeout(this.thumbRedrawTimer)
+    this.thumbRedrawTimer = setTimeout(() => {
+      this.thumbRedrawTimer = -1
+      this.redraw()
+    }, 16)
+  }
+
+  private loadThumb(path: string): void {
+    if (this.thumbs.has(path) || this.loadingThumbs.has(path)) return
+    this.loadingThumbs.add(path)
+    const gen = this.thumbGen
+    decodePreview(path, THUMB_MAX_SIDE).then((pixelMap: image.PixelMap) => {
+      this.loadingThumbs.delete(path)
+      if (gen !== this.thumbGen || !this.ready || this.thumbs.has(path)) {
+        pixelMap.release().catch(() => {})
+        return
+      }
+      this.thumbs.set(path, pixelMap)
+      this.failedThumbs.delete(path)
+      if (this.doc.blocks.some((b: Block) => b.type === 'image' && this.store.imagePath(b.attachmentId ?? '') === path)) {
+        this.scheduleThumbRedraw()
+      } else {
+        this.trimThumbs(this.activeImagePaths())
+      }
+    }).catch(() => {
+      this.loadingThumbs.delete(path)
+      if (gen === this.thumbGen) this.failedThumbs.add(path)
+    })
+  }
+
+  private drawImage(block: Block, inUse: Set<string>): void {
     const path = this.store.imagePath(block.attachmentId ?? '')
     if (!this.readable(path)) {
       this.missing.push(path)
@@ -224,23 +310,28 @@ export struct NoteEditor {
         gesture: { onClick: () => this.toast('等待下载原图') } })
       return
     }
-    this.controller.addImageSpan(fileUri.getUriFromPath(path), {
-      imageStyle: { size: [this.photoWidth, Math.min(240, this.photoWidth * 0.75)], objectFit: ImageFit.Contain,
-        layoutStyle: { borderRadius: 12 } },
-      gesture: { onClick: () => {
-        this.controller.stopEditing()
-        this.photoPath = path
-        this.photoOwner = this.store.sessionValid()
-        this.photoOpen = true
-      } }
-    })
+    const cached = this.thumbs.get(path)
+    if (cached) {
+      this.thumbs.delete(path)
+      this.thumbs.set(path, cached)
+      inUse.add(path)
+      this.controller.addImageSpan(cached, {
+        imageStyle: { size: [this.photoWidth, Math.min(240, this.photoWidth * 0.75)], objectFit: ImageFit.Contain,
+          layoutStyle: { borderRadius: 12 } },
+        gesture: { onClick: () => this.openPhoto(path) }
+      })
+      return
+    }
+    if (!this.failedThumbs.has(path)) this.loadThumb(path)
+    this.controller.addTextSpan('▧', { style: { fontSize: 36, fontColor: palette(this.dark).muted },
+      gesture: { onClick: () => this.openPhoto(path) } })
   }
 
-  private drawBlock(block: Block, row: number): void {
+  private drawBlock(block: Block, row: number, search: string, remaining: number, inUse: Set<string>): number {
     if (row > 0) this.controller.addTextSpan('\n', { style: this.style(block, styleAt(block, 0)) })
     if (block.type === 'image') {
-      this.drawImage(block)
-      return
+      this.drawImage(block, inUse)
+      return remaining
     }
     const label = this.positions.labels[row]
     if (label) {
@@ -249,31 +340,27 @@ export struct NoteEditor {
         gesture: { onClick: () => this.tick(row) }
       })
     }
-    const search = this.query.trim().toLowerCase()
-    const text = textOf(block).toLowerCase()
-    let hit = search ? text.indexOf(search) : -1
-    let index = 0
-    for (const run of block.runs) {
-      const start = index
-      const end = start + run.text.length
-      while (index < end) {
-        const match = hit !== -1 && index >= hit
-        const next = hit === -1 ? end : Math.min(end, match ? hit + search.length : hit)
-        this.controller.addTextSpan(run.text.slice(index - start, next - start),
-          { style: this.style(block, run, match) })
-        index = next
-        if (match && index >= hit + search.length) hit = text.indexOf(search, index)
-      }
+    const result = highlightSegments(block.runs, search, remaining)
+    for (const seg of result.segments) {
+      this.controller.addTextSpan(seg.text, { style: this.style(block, seg.run, seg.highlight) })
     }
+    return result.remaining
   }
 
   private draw(from: number, to: number = from): void {
+    clearTimeout(this.thumbRedrawTimer)
+    this.thumbRedrawTimer = -1
     this.drawing = true
+    const inUse = new Set<string>()
     try {
       this.typing = undefined
       this.missing = []
       this.controller.deleteSpans()
-      this.doc.blocks.forEach((block: Block, i: number) => this.drawBlock(block, i))
+      const search = this.activeQuery.toLowerCase()
+      let remaining = MAX_HIGHLIGHTS
+      this.doc.blocks.forEach((block: Block, i: number) => {
+        remaining = this.drawBlock(block, i, search, remaining, inUse)
+      })
       const length = this.positions.ends[this.positions.ends.length - 1]
       this.start = Math.min(length, Math.max(0, from))
       this.end = Math.min(length, Math.max(this.start, to))
@@ -283,6 +370,7 @@ export struct NoteEditor {
     } finally {
       this.drawing = false
     }
+    this.trimThumbs(inUse)
   }
 
   private syncToolbar(): void {
@@ -378,8 +466,10 @@ export struct NoteEditor {
     const removingPrefix = !input && a.row === b.row && a.col === b.col && start < this.positions.starts[a.row]
     // Like Android, paste as plain text in the current style. A redraw
     // removes transient clipboard formatting without requesting clipboard access.
+    // Keep inline typing free of deleteSpans() even when opened from search.
     const inline = !paste && a.row === b.row && first.type !== 'image' && start >= this.positions.starts[a.row] &&
-      !/[\r\n\u0000\uFFFC]/.test(input) && !this.query.trim()
+      !/[\r\n\u0000\uFFFC]/.test(input)
+    if (this.activeQuery) this.activeQuery = ''
     const explicit = this.typing && this.typingAt === start ? this.typing : undefined
     const style = explicit ?? styleAt(first, a.col)
     this.remember(start, inline && end - start < 2)

@@ -4,6 +4,7 @@ import { BusinessError } from '@kit.BasicServicesKit'
 import { formBindingData, formInfo, formProvider } from '@kit.FormKit'
 import { createSchema } from './Journal'
 import { backfillIndex } from './LibraryIndex'
+import { scan } from './Sql'
 import {
   activeSpace, buildWidgetPayload, deleteForm, FormKind, FormRecord, listForms,
   normalizeDimension, normalizeFormKind, readForm, saveForm
@@ -13,6 +14,20 @@ const ERR_FORM_NOT_EXIST = 16501001
 let widgetDb: Promise<relationalStore.RdbStore> | undefined
 let refreshTimer: number = -1
 
+function widgetSchemaReady(db: relationalStore.RdbStore): boolean {
+  let count = 0
+  scan(db, "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('forms','cards','notes','tasks')",
+    [], () => { count++ })
+  return count === 4
+}
+
+function widgetNeedsBackfill(db: relationalStore.RdbStore): boolean {
+  let missing = false
+  scan(db, 'SELECT 1 FROM notes n WHERE NOT EXISTS (SELECT 1 FROM cards c WHERE c.space=n.space AND c.id=n.id) LIMIT 1',
+    [], () => { missing = true })
+  return missing
+}
+
 export async function openWidgetDb(context: common.Context): Promise<relationalStore.RdbStore> {
   if (!widgetDb) {
     const config: relationalStore.StoreConfig = {
@@ -20,8 +35,8 @@ export async function openWidgetDb(context: common.Context): Promise<relationalS
       securityLevel: relationalStore.SecurityLevel.S3
     }
     widgetDb = relationalStore.getRdbStore(context, config).then(async (db: relationalStore.RdbStore) => {
-      createSchema(db)
-      await backfillIndex(db)
+      if (!widgetSchemaReady(db)) createSchema(db)
+      if (widgetNeedsBackfill(db)) await backfillIndex(db)
       return db
     }).catch((error: Error) => {
       widgetDb = undefined
@@ -81,6 +96,31 @@ export async function refreshSingleForm(context: common.Context, formId: string,
     await pushPayload(db, record)
   } catch (_) {
     // Widget updates are best effort and must never disrupt app persistence.
+  }
+}
+
+export async function refreshPreviewForm(context: common.Context, sourceFormId: string, previewFormId: string,
+  fallbackKind?: FormKind, fallbackDimension?: number, existingDb?: relationalStore.RdbStore): Promise<void> {
+  if (!previewFormId) return
+  try {
+    const db = existingDb ?? await openWidgetDb(context)
+    const source = sourceFormId ? readForm(db, sourceFormId) : undefined
+    const resolvedKind: FormKind = source?.kind ?? fallbackKind ?? 'notes'
+    const previewRecord: FormRecord = {
+      formId: previewFormId,
+      kind: resolvedKind,
+      dimension: normalizeDimension(fallbackDimension ?? source?.dimension, resolvedKind),
+      space: source?.space ?? activeSpace(db),
+      section: source?.section ?? 'all',
+      folder: source?.folder ?? '',
+      noteId: source?.noteId ?? '',
+      temporary: true
+    }
+    const payload = buildWidgetPayload(db, previewRecord)
+    const binding = formBindingData.createFormBindingData(payload)
+    await formProvider.updateForm(previewFormId, binding)
+  } catch (_) {
+    // Preview updates are best effort and never persist transient preview IDs.
   }
 }
 

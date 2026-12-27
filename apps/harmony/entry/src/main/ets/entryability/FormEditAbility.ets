@@ -6,11 +6,15 @@ export default class FormEditAbility extends FormEditExtensionAbility {
 
   onSessionCreate(want: Want, session: UIExtensionContentSession): void {
     const params = want.parameters
-    const rawId = params?.[formInfo.FormParam.EDIT_FORM_KEY] ?? params?.[formInfo.FormParam.IDENTITY_KEY] ?? ''
+    const rawId = params?.['cardId'] ?? params?.['formId'] ??
+      params?.[formInfo.FormParam.EDIT_FORM_KEY] ?? params?.[formInfo.FormParam.IDENTITY_KEY] ?? ''
+    const rawPreviewId = params?.['previewCardId'] ?? ''
     const formId = typeof rawId === 'string' || typeof rawId === 'number' ? String(rawId) : ''
+    const previewFormId = typeof rawPreviewId === 'string' || typeof rawPreviewId === 'number' ? String(rawPreviewId) : ''
     const dark = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
     const storage = new LocalStorage()
     storage.setOrCreate('editFormId', formId)
+    storage.setOrCreate('editPreviewFormId', previewFormId)
     storage.setOrCreate('editDark', dark)
     this.storage = storage
     try {

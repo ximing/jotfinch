@@ -221,6 +221,113 @@ export function toolWidth(width: number): number {
   return Math.min(48, Math.max(34, Math.floor(width / 8)))
 }
 
+export const MAX_HIGHLIGHTS = 250
+
+export interface HighlightSegment {
+  run: Run
+  text: string
+  highlight: boolean
+}
+
+export interface HighlightResult {
+  segments: HighlightSegment[]
+  remaining: number
+}
+
+export function highlightSegments(runs: Run[], search: string, remaining: number): HighlightResult {
+  const needle = search.toLowerCase()
+  const segments: HighlightSegment[] = []
+  let left = Math.max(0, remaining)
+  if (!needle || left <= 0) {
+    for (const run of runs) {
+      if (run.text) segments.push({ run: run, text: run.text, highlight: false })
+    }
+    return { segments: segments, remaining: left }
+  }
+  const raw = runs.map((r: Run) => r.text).join('')
+  const lower = raw.toLowerCase()
+  if (lower.length !== raw.length) {
+    for (const run of runs) {
+      if (run.text) segments.push({ run: run, text: run.text, highlight: false })
+    }
+    return { segments: segments, remaining: left }
+  }
+  let hit = lower.indexOf(needle)
+  if (hit !== -1) left--
+  let index = 0
+  for (const run of runs) {
+    const start = index
+    const end = start + run.text.length
+    while (index < end) {
+      const match = hit !== -1 && index >= hit
+      const next = hit === -1 ? end : Math.min(end, match ? hit + needle.length : hit)
+      if (next > index) {
+        segments.push({ run: run, text: run.text.slice(index - start, next - start), highlight: match })
+      }
+      index = next
+      if (match && index >= hit + needle.length) {
+        if (left > 0) {
+          hit = lower.indexOf(needle, index)
+          if (hit !== -1) left--
+        } else {
+          hit = -1
+        }
+      }
+    }
+  }
+  return { segments: segments, remaining: left }
+}
+
+export interface PixelSize {
+  width: number
+  height: number
+}
+
+export function downsampleSize(width: number, height: number, maxSide: number): PixelSize {
+  if (width <= 0 || height <= 0) return { width: 1, height: 1 }
+  const limit = Math.max(1, maxSide)
+  const scale = Math.min(1, limit / Math.max(width, height))
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale))
+  }
+}
+
+export interface ExifTransform {
+  flipH: boolean
+  flipV: boolean
+  rotate: number
+}
+
+// EXIF Orientation values 1..8 (both HarmonyOS string names and numeric strings).
+export function exifTransform(orientation: string): ExifTransform {
+  switch (orientation.trim()) {
+    case '2':
+    case 'Top-right':
+      return { flipH: true, flipV: false, rotate: 0 }
+    case '3':
+    case 'Bottom-right':
+      return { flipH: false, flipV: false, rotate: 180 }
+    case '4':
+    case 'Bottom-left':
+      return { flipH: false, flipV: true, rotate: 0 }
+    case '5':
+    case 'Left-top':
+      return { flipH: true, flipV: false, rotate: 270 }
+    case '6':
+    case 'Right-top':
+      return { flipH: false, flipV: false, rotate: 90 }
+    case '7':
+    case 'Right-bottom':
+      return { flipH: true, flipV: false, rotate: 90 }
+    case '8':
+    case 'Left-bottom':
+      return { flipH: false, flipV: false, rotate: 270 }
+    default:
+      return { flipH: false, flipV: false, rotate: 0 }
+  }
+}
+
 // Handle a shortcut on key-down only, before RichEditor can also apply it
 // to its own span-based undo stack. Leave AltGr and ordinary IME input alone.
 export function editorCommand(event: KeyEvent): string {

@@ -83,3 +83,19 @@ test('closing a pending share invalidates late window callbacks', async () => {
   await dismiss
   assert.deepEqual(win.calls, [true, false])
 })
+
+test('PhotoGeometry clamps identically for downsampled preview dimensions that preserve aspect ratio', () => {
+  const full = new PhotoGeometry()
+  const preview = new PhotoGeometry()
+  for (const g of [full, preview]) {
+    g.width = 390
+    g.height = 844
+  }
+  full.imageWidth = 4000
+  full.imageHeight = 3000
+  preview.imageWidth = 2048
+  preview.imageHeight = 1536
+  const origin = initialPhoto()
+  assert.deepEqual(preview.doubleTap(origin, 220, 410), full.doubleTap(origin, 220, 410))
+  assert.deepEqual(preview.move(4, 900, 900), full.move(4, 900, 900))
+})

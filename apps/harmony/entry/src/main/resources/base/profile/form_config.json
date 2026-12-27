@@ -18,6 +18,7 @@
       "updateDuration": 2,
       "defaultDimension": "2*4",
       "supportDimensions": ["2*2", "2*4", "4*4"],
+      "resizable": true,
       "formConfigAbility": "ability://FormEditAbility"
     },
     {
@@ -38,6 +39,7 @@
       "updateDuration": 2,
       "defaultDimension": "2*4",
       "supportDimensions": ["2*2", "2*4", "4*4"],
+      "resizable": true,
       "formConfigAbility": "ability://FormEditAbility"
     },
     {
@@ -58,6 +60,7 @@
       "updateDuration": 2,
       "defaultDimension": "2*2",
       "supportDimensions": ["2*2", "2*4", "4*4"],
+      "resizable": true,
       "formConfigAbility": "ability://FormEditAbility"
     },
     {
@@ -77,7 +80,8 @@
       "scheduledUpdateTime": "00:00",
       "updateDuration": 2,
       "defaultDimension": "1*2",
-      "supportDimensions": ["1*2", "2*2"]
+      "supportDimensions": ["1*2", "2*2"],
+      "resizable": true
     }
   ]
 }

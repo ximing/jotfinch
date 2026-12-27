@@ -7,7 +7,7 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit'
 import { systemShare } from '@kit.ShareKit'
 import { Block, BUNDLE_NAME, makeBlock, MAX_BLOCKS, Note, uuid } from '../data/Model'
 import { ImageBatch, Store } from '../data/Store'
-import { markdown, sharedBlocks, textOf } from './Editing'
+import { downsampleSize, exifTransform, markdown, sharedBlocks, textOf } from './Editing'
 
 export interface SharedDraft {
   text: string
@@ -42,12 +42,13 @@ async function withFile<T>(path: string, flags: number, action: (fd: number) => 
 }
 
 // External Wants must never be able to turn an app-private absolute path into a shared attachment.
-function externalFile(uri: string): boolean {
-  return /^file:\/\/[a-zA-Z0-9_.-]+\//.test(uri) && !uri.toLowerCase().startsWith('file://' + BUNDLE_NAME + '/') &&
+function externalFile(uri: string, bundleName: string = BUNDLE_NAME): boolean {
+  const self = (bundleName || BUNDLE_NAME).toLowerCase()
+  return /^file:\/\/[a-zA-Z0-9_.-]+\//.test(uri) && !uri.toLowerCase().startsWith('file://' + self + '/') &&
     !/(^|\/)\.\.(\/|$)|%2e%2e|%00/i.test(uri)
 }
 
-export async function readShare(want: Want): Promise<SharedDraft> {
+export async function readShare(want: Want, bundleName: string = BUNDLE_NAME): Promise<SharedDraft> {
   let records: systemShare.SharedRecord[]
   try {
     records = (await systemShare.getSharedData(want)).getRecords()
@@ -65,7 +66,7 @@ export async function readShare(want: Want): Promise<SharedDraft> {
       if (record.utd === 'general.hyperlink' && /^https?:\/\//i.test(record.uri)) {
         if (content !== record.uri) lines.push(record.uri)
       } else {
-        if (!externalFile(record.uri)) throw new Error('图片地址无效')
+        if (!externalFile(record.uri, bundleName)) throw new Error('图片地址无效')
         uris.push(record.uri)
       }
     } else if (record.utd !== 'general.plain-text' && record.utd !== 'general.hyperlink' &&
@@ -107,8 +108,34 @@ async function inspect(source: image.ImageSource): Promise<string> {
   }
 }
 
-async function photo(uri: string): Promise<Photo> {
-  if (!externalFile(uri)) throw new Error('图片地址无效')
+export async function decodePreview(path: string, maxSide: number): Promise<image.PixelMap> {
+  const source = image.createImageSource(path)
+  if (!source) throw new Error('无法解码图片')
+  let pixelMap: image.PixelMap | undefined = undefined
+  try {
+    const info = await source.getImageInfo()
+    if (info.size.width < 1 || info.size.height < 1) throw new Error('图片尺寸无效')
+    let orientation = ''
+    try {
+      orientation = await source.getImageProperty(image.PropertyKey.ORIENTATION)
+    } catch (_) { /* PNG, WebP or EXIF-less JPEGs have no orientation tag. */ }
+    const transform = exifTransform(orientation)
+    const needsTransform = transform.flipH || transform.flipV || transform.rotate !== 0
+    const desiredSize = downsampleSize(info.size.width, info.size.height, maxSide)
+    pixelMap = await source.createPixelMap({ desiredSize: desiredSize, editable: needsTransform })
+    if (transform.flipH || transform.flipV) await pixelMap.flip(transform.flipH, transform.flipV)
+    if (transform.rotate) await pixelMap.rotate(transform.rotate)
+    return pixelMap
+  } catch (error) {
+    if (pixelMap) await pixelMap.release().catch(() => {})
+    throw error instanceof Error ? error : new Error('无法解码图片')
+  } finally {
+    await source.release().catch(() => {})
+  }
+}
+
+async function photo(uri: string, bundleName: string = BUNDLE_NAME): Promise<Photo> {
+  if (!externalFile(uri, bundleName)) throw new Error('图片地址无效')
   return withFile<Photo>(uri, fs.OpenMode.READ_ONLY, async (fd: number): Promise<Photo> => {
     const length = (await fs.stat(fd)).size
     if (length < 1 || length > MAX_BYTES) throw new Error('单张图片上限为 10 MiB')
@@ -125,14 +152,14 @@ function checkCapacity(text: string, images: number): void {
 }
 
 async function importPhotos(batch: ImageBatch, uris: string[], valid: () => boolean,
-  progress: (count: number) => void): Promise<Block[]> {
+  progress: (count: number) => void, bundleName: string = BUNDLE_NAME): Promise<Block[]> {
   const pictures: Block[] = []
   for (const uri of uris) {
     batch.verify()
     if (!valid()) throw new Error('已取消导入')
     // Stage before reading the next file. Only IDs, never all original byte
     // buffers, are held for the duration of a multi-image selection.
-    const item = await photo(uri)
+    const item = await photo(uri, bundleName)
     if (!valid()) throw new Error('已取消导入')
     const block = makeBlock('image')
     block.attachmentId = batch.stage(item.bytes, item.mime)
@@ -168,7 +195,8 @@ export async function pickPhotos(context: common.UIAbilityContext, store: Store,
   try {
     const uris = await selectedFiles(context, documents)
     if (!uris.length) return
-    const pictures = await importPhotos(batch, uris, valid, progress)
+    const bundleName = context.applicationInfo?.name || BUNDLE_NAME
+    const pictures = await importPhotos(batch, uris, valid, progress, bundleName)
     batch.verify()
     if (!valid()) throw new Error('已取消导入')
     insert(pictures)
@@ -179,12 +207,13 @@ export async function pickPhotos(context: common.UIAbilityContext, store: Store,
 }
 
 export async function appendShare(store: Store, target: string, folder: string, draft: SharedDraft,
-  valid: () => boolean = () => true, progress: (count: number) => void = () => {}): Promise<Note> {
+  valid: () => boolean = () => true, progress: (count: number) => void = () => {},
+  bundleName: string = BUNDLE_NAME): Promise<Note> {
   if (!draft.text.trim() && !draft.uris.length) throw new Error('无法保存分享内容')
   checkCapacity(draft.text, draft.uris.length)
   const batch = store.beginImages()
   try {
-    const pictures = await importPhotos(batch, draft.uris, valid, progress)
+    const pictures = await importPhotos(batch, draft.uris, valid, progress, bundleName)
     batch.verify()
     if (!valid()) throw new Error('已取消导入')
     return store.acceptShare(target, folder, sharedBlocks(!target, draft.text, pictures))
@@ -236,6 +265,12 @@ export async function copyPhoto(context: common.UIAbilityContext, path: string, 
     await fs.copyFile(path, copy)
     if (!valid()) throw new Error('账号已变更')
     const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_URI, fileUri.getUriFromPath(copy))
+    // HarmonyOS has no EXTRA_IS_SENSITIVE preview-hiding flag and ShareOption.INAPP
+    // would block pasting into other apps on this device. Set the non-deprecated
+    // LOCALDEVICE option instead of relying on the deprecated CROSSDEVICE default.
+    const property = data.getProperty()
+    property.shareOption = pasteboard.ShareOption.LOCALDEVICE
+    data.setProperty(property)
     await pasteboard.getSystemPasteboard().setData(data)
   } catch (error) {
     if (copy) await fs.unlink(copy).catch(() => {})

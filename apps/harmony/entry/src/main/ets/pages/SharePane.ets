@@ -69,9 +69,10 @@ export struct SharePane {
       const dest = this.destination()
       const expected = this.personal ? this.owner : 'local'
       if (!this.validOwner() || dest.space !== expected) throw new Error('账号已变更，请重新分享')
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
       await appendShare(dest, this.targetId, this.folder, this.draft,
         () => this.open && !this.cancelled && this.validOwner() && dest.space === expected,
-        (count: number) => { this.imported = count })
+        (count: number) => { this.imported = count }, ctx?.applicationInfo?.name)
       this.done(this.personal ? '已保存到当前账号' : '已保存到本机空间')
     } catch (e) {
       this.error = (e as Error).message || '未能保存，请重新分享'

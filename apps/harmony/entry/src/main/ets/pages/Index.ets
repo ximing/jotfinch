@@ -274,14 +274,14 @@ struct Index {
     this.dismiss()
     try {
       const bundle = this.context.abilityInfo.bundleName
+      const params: Record<string, Object> = {}
+      params[formInfo.FormParam.MODULE_NAME_KEY] = 'entry'
+      params[formInfo.FormParam.NAME_KEY] = this.tasks ? 'tasks' : 'notes'
+      params[formInfo.FormParam.DIMENSION_KEY] = formInfo.FormDimension.Dimension_2_4
       const want: Want = {
         bundleName: bundle,
         abilityName: 'FormAbility',
-        parameters: {
-          'ohos.extra.param.key.module_name': 'entry',
-          'ohos.extra.param.key.form_name': 'notes',
-          'ohos.extra.param.key.form_dimension': formInfo.FormDimension.Dimension_2_4
-        }
+        parameters: params
       }
       formProvider.openFormManager(want)
     } catch (_) {
@@ -545,7 +545,7 @@ struct Index {
     }
   }
 
-  private create(): void {
+  private compose(): void {
     if (!this.canLeave()) return
     if (this.tasks) {
       this.show('task')
@@ -966,7 +966,7 @@ struct Index {
     Button({ type: ButtonType.Circle }) {
       glyph(ADD, '#FFFFFF', size > 40 ? 26 : 19)
     }.width(size).height(size).backgroundColor('#E8B807').shadow({ radius: 12, color: '#32756837', offsetY: 4 })
-    .accessibilityText(this.tasks ? '新建待办' : '新建备忘').onClick(() => this.create())
+    .accessibilityText(this.tasks ? '新建待办' : '新建备忘').onClick(() => this.compose())
   }
 
   @Builder
@@ -1087,7 +1087,7 @@ struct Index {
           Text('选择一条备忘').fontSize(19).fontWeight(FontWeight.Medium).fontColor(this.colors.muted)
           if (this.section !== 'trash') {
             Button(this.tasks ? '新建待办' : '新建备忘').fontColor(this.colors.accent)
-              .backgroundColor(this.colors.soft).onClick(() => this.create())
+              .backgroundColor(this.colors.soft).onClick(() => this.compose())
           }
         }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
       }

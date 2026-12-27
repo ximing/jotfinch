@@ -3,7 +3,7 @@ import { relationalStore } from '@kit.ArkData'
 import { formInfo, formProvider } from '@kit.FormKit'
 import { Journal } from '../data/Journal'
 import { FolderItem, Preview } from '../data/LibraryIndex'
-import { openWidgetDb, refreshSingleForm } from '../data/WidgetBridge'
+import { openWidgetDb, refreshPreviewForm, refreshSingleForm } from '../data/WidgetBridge'
 import {
   activeSpace, FormKind, FormRecord, normalizeDimension, normalizeFormKind,
   readForm, saveForm, updateFormConfig, widgetStamp, widgetTint
@@ -15,11 +15,13 @@ import { Palette, palette } from './Palette'
 @Component
 struct WidgetEdit {
   @LocalStorageProp('editFormId') private formId: string = ''
+  @LocalStorageProp('editPreviewFormId') private previewFormId: string = ''
   @LocalStorageProp('editDark') @Watch('updateColors') private dark: boolean = false
 
   @State private colors: Palette = palette(false)
   @State private loading: boolean = true
   @State private saving: boolean = false
+  @State private savedNotice: boolean = false
   @State private error: string = ''
   @State private kind: FormKind = 'notes'
   @State private currentSection: string = 'all'
@@ -51,11 +53,17 @@ struct WidgetEdit {
   private async load(): Promise<void> {
     this.loading = true
     this.error = ''
+    this.savedNotice = false
+    if (!this.formId) {
+      this.loading = false
+      this.error = '未获取到卡片标识，请返回桌面长按卡片重试'
+      return
+    }
     const db = await openWidgetDb(this.editContext())
     this.db = db
     const space = activeSpace(db)
-    let record: FormRecord | undefined = this.formId ? readForm(db, this.formId) : undefined
-    if (!record && this.formId) {
+    let record: FormRecord | undefined = readForm(db, this.formId)
+    if (!record) {
       let resolvedKind: FormKind = 'notes'
       let resolvedDim = 3
       try {
@@ -75,18 +83,25 @@ struct WidgetEdit {
       }
       saveForm(db, record)
     }
-    if (record) {
-      this.kind = record.kind
-      const sameSpace = !record.space || record.space === space
-      this.currentSection = sameSpace ? record.section : 'all'
-      this.currentFolder = sameSpace && record.section === 'folder' ? record.folder : ''
-      this.currentNoteId = sameSpace ? record.noteId : ''
-    }
+    this.kind = record.kind
+    const sameSpace = !record.space || record.space === space
+    this.currentSection = sameSpace ? record.section : 'all'
+    this.currentFolder = sameSpace && record.section === 'folder' ? record.folder : ''
+    this.currentNoteId = sameSpace ? record.noteId : ''
     const journal = new Journal(db, space)
     const counts = journal.library.counts()
-    this.totalNotes = counts.all
-    this.pinnedNotes = counts.pinned
-    this.folders = counts.folders
+    if (this.kind === 'tasks') {
+      this.totalNotes = journal.library.matches({ section: 'all', folder: '', tasks: true, query: '' }).remaining
+      this.pinnedNotes = journal.library.matches({ section: 'pinned', folder: '', tasks: true, query: '' }).remaining
+      this.folders = counts.folders.map((item: FolderItem): FolderItem => ({
+        name: item.name,
+        count: journal.library.matches({ section: 'folder', folder: item.name, tasks: true, query: '' }).remaining
+      }))
+    } else {
+      this.totalNotes = counts.all
+      this.pinnedNotes = counts.pinned
+      this.folders = counts.folders
+    }
     if (this.kind === 'note') {
       this.notes = journal.library.rows({ section: 'all', folder: '', tasks: false, query: '' }, 0, 80)
     }
@@ -102,10 +117,21 @@ struct WidgetEdit {
   private async chooseScope(section: string, folder: string): Promise<void> {
     if (this.saving || !this.db || !this.formId) return
     this.saving = true
+    this.error = ''
     try {
-      updateFormConfig(this.db, this.formId, section, folder, '')
+      const updated = updateFormConfig(this.db, this.formId, section, folder, '')
+      if (!updated) throw new Error('missing form')
+      this.currentSection = updated.section
+      this.currentFolder = updated.folder
+      this.currentNoteId = ''
       await refreshSingleForm(this.editContext(), this.formId, this.kind, undefined, this.db)
-      this.close()
+      if (this.previewFormId && this.previewFormId !== this.formId) {
+        await refreshPreviewForm(this.editContext(), this.formId, this.previewFormId, this.kind, undefined, this.db)
+        this.savedNotice = true
+        this.saving = false
+      } else {
+        this.close()
+      }
     } catch (_) {
       this.saving = false
       this.error = '保存卡片设置失败，请重试'
@@ -115,10 +141,21 @@ struct WidgetEdit {
   private async chooseNote(noteId: string): Promise<void> {
     if (this.saving || !this.db || !this.formId) return
     this.saving = true
+    this.error = ''
     try {
-      updateFormConfig(this.db, this.formId, 'all', '', noteId)
+      const updated = updateFormConfig(this.db, this.formId, 'all', '', noteId)
+      if (!updated) throw new Error('missing form')
+      this.currentSection = 'all'
+      this.currentFolder = ''
+      this.currentNoteId = updated.noteId
       await refreshSingleForm(this.editContext(), this.formId, 'note', undefined, this.db)
-      this.close()
+      if (this.previewFormId && this.previewFormId !== this.formId) {
+        await refreshPreviewForm(this.editContext(), this.formId, this.previewFormId, 'note', undefined, this.db)
+        this.savedNotice = true
+        this.saving = false
+      } else {
+        this.close()
+      }
     } catch (_) {
       this.saving = false
       this.error = '保存卡片设置失败，请重试'
@@ -132,7 +169,7 @@ struct WidgetEdit {
   }
 
   @Builder
-  scopeRow(label: string, icon: string, iconColor: string, count: number, selected: boolean, action: () => void) {
+  scopeRow(label: string, icon: string, iconColor: () => string, count: number, selected: boolean, action: () => void) {
     Row({ space: 12 }) {
       glyph(icon, iconColor, 20)
       Text(label)
@@ -233,11 +270,27 @@ struct WidgetEdit {
           .fontColor(this.colors.danger)
           .width('100%')
           .padding({ left: 18, right: 18, bottom: 8 })
+      } else if (this.savedNotice) {
+        Text('已同步到桌面卡片与预览')
+          .fontSize(13)
+          .fontColor(this.colors.accent)
+          .width('100%')
+          .padding({ left: 18, right: 18, bottom: 8 })
       }
 
       if (this.loading) {
         Column() {
           LoadingProgress().width(32).height(32).color(this.colors.accent)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+      } else if (!this.formId) {
+        Column({ space: 12 }) {
+          glyph(NOTES, () => this.colors.muted, 34)
+          Text('请从桌面长按卡片进入编辑')
+            .fontSize(15)
+            .fontColor(this.colors.muted)
         }
         .width('100%')
         .layoutWeight(1)
@@ -284,9 +337,9 @@ struct WidgetEdit {
       } else {
         Scroll() {
           Column({ space: 8 }) {
-            this.scopeRow(this.kind === 'tasks' ? '全部待办' : '全部备忘', NOTES, this.colors.accent,
+            this.scopeRow(this.kind === 'tasks' ? '全部待办' : '全部备忘', NOTES, () => this.colors.accent,
               this.totalNotes, this.currentSection === 'all', () => this.chooseScope('all', ''))
-            this.scopeRow(this.kind === 'tasks' ? '置顶备忘中的待办' : '已置顶', PIN, this.colors.muted,
+            this.scopeRow(this.kind === 'tasks' ? '置顶备忘中的待办' : '已置顶', PIN, () => this.colors.muted,
               this.pinnedNotes, this.currentSection === 'pinned', () => this.chooseScope('pinned', ''))
             Text('按文件夹筛选')
               .fontSize(13)
@@ -294,7 +347,7 @@ struct WidgetEdit {
               .width('100%')
               .padding({ left: 6, top: 8, bottom: 2 })
             ForEach(this.folders, (item: FolderItem) => {
-              this.scopeRow(item.name || '默认', FOLDER, widgetTint(item.name), item.count,
+              this.scopeRow(item.name || '默认', FOLDER, () => widgetTint(item.name), item.count,
                 this.currentSection === 'folder' && this.currentFolder === item.name,
                 () => this.chooseScope('folder', item.name))
             }, (item: FolderItem) => item.name + ':' + item.count)

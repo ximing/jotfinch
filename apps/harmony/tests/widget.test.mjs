@@ -11,7 +11,7 @@ const {
   listForms, normalizeDimension, normalizeFormKind, parseCardRoute,
   placeholderPayload, readForm, saveForm, toggleWidgetTask,
   updateFormConfig, updateFormSize, widgetCapacity, refreshAllForms,
-  installNativeAdapters
+  refreshPreviewForm, openWidgetDb, installNativeAdapters
 } = runtime
 
 const db = openDb()
@@ -267,4 +267,61 @@ test('form lifecycle persistence, config edits, stale form pruning and router pa
 
   deleteForm(db, '1001')
   assert.equal(listForms(db).some(f => f.formId === '1001'), false)
+})
+
+test('preview form refresh mirrors source config without persisting transient preview IDs, and openWidgetDb skips writes when schema is ready', async () => {
+  saveForm(db, {
+    formId: 'real-2001', kind: 'notes', dimension: FORM_DIM_2_4,
+    space: 'local', section: 'folder', folder: '工作', noteId: '', temporary: false
+  })
+  const pushed = []
+  installNativeAdapters({
+    formProvider: {
+      getPublishedRunningFormInfos: async () => [],
+      updateForm: async (id, binding) => {
+        pushed.push({ id, payload: binding.data })
+      }
+    },
+    formBindingData: { createFormBindingData: data => ({ data }) },
+    relationalStore: {
+      SecurityLevel: { S3: 3 },
+      getRdbStore: async () => {
+        let writeCalls = 0
+        let txCalls = 0
+        return {
+          executeSync: (sql, args) => {
+            writeCalls++
+            return db.executeSync(sql, args)
+          },
+          querySqlSync: (sql, args) => db.querySqlSync(sql, args),
+          beginTransaction: () => {
+            txCalls++
+            return db.beginTransaction()
+          },
+          commit: () => db.commit(),
+          rollBack: () => db.rollBack(),
+          getWriteCalls: () => writeCalls,
+          getTxCalls: () => txCalls
+        }
+      }
+    }
+  })
+
+  await refreshPreviewForm({}, 'real-2001', 'preview-9001', 'notes', FORM_DIM_2_4, db)
+  assert.equal(readForm(db, 'preview-9001'), undefined)
+  assert.equal(pushed.length, 1)
+  assert.equal(pushed[0].id, 'preview-9001')
+  assert.equal(pushed[0].payload.folder, '工作')
+  assert.equal(pushed[0].payload.heading, '工作')
+
+  const opened = await openWidgetDb({})
+  assert.equal(opened.getWriteCalls(), 0)
+  assert.equal(opened.getTxCalls(), 0)
+
+  deleteForm(db, 'real-2001')
+
+  // Guard against ArkTS @Component reserved method name warning ('create').
+  const indexCode = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8')
+  assert.equal(/\bprivate\s+create\s*\(/.test(indexCode), false)
+  assert.ok(/\bprivate\s+compose\s*\(/.test(indexCode))
 })
