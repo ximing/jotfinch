@@ -35,7 +35,11 @@
             {"scheme":"file","utd":"general.image","maxFileSupported":19999}
           ]
         }
-      ]
+      ],
+      "metadata": [{
+        "name": "ohos.ability.shortcuts",
+        "resource": "$profile:shortcuts_config"
+      }]
     }],
     "extensionAbilities": [{
       "name": "SyncAbility",

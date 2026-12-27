@@ -1,5 +1,6 @@
 import { Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit'
 import { display, KeyboardAvoidMode, window } from '@kit.ArkUI'
+import { bindIntentContext } from '../data/IntentsBridge'
 import { storeFor } from '../data/Store'
 import { parseCardRoute } from '../data/WidgetData'
 import { readShare } from '../editor/Transfer'
@@ -10,6 +11,7 @@ export default class EntryAbility extends UIAbility {
   private shareId: number = 0
 
   onCreate(want: Want): void {
+    bindIntentContext(this.context)
     PersistentStorage.persistProp('jotfinchTheme', 'system')
     this.onConfigurationUpdate(this.context.config)
     this.open(want)
@@ -120,6 +122,9 @@ export default class EntryAbility extends UIAbility {
       win.on('windowRectChange', this.measure)
       win.on('avoidAreaChange', this.measure)
       win.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE_WITH_CARET)
+      try {
+        win.getUIContext().getDragController().setDragEventStrictReportingEnabled(true)
+      } catch (_) { /* Optional on older or preview runtimes. */ }
       if (display.isFoldable()) {
         display.on('foldStatusChange', this.measure)
         display.on('foldDisplayModeChange', this.measure)

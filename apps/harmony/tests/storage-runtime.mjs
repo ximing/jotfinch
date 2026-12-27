@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 // Run the actual queue/history logic and SQL with small adapters for the
 // device's UUID generator, digest, and RDB result cursor.
 const modules = ['Model', 'Workspace', 'Sql', 'LibraryIndex', 'Journal', 'Credentials', 'Network',
-  'WidgetData', 'WidgetBridge', 'SyncWork', 'Store']
+  'WidgetData', 'WidgetBridge', 'ImageTextIndex', 'IntentsBridge', 'SyncWork', 'Store']
 const source = [...modules.map(name => 'data/' + name), 'editor/Editing', 'editor/Transfer'].map(name =>
   readFileSync(new URL('../entry/src/main/ets/' + name + '.ets', import.meta.url), 'utf8')
     .replace(/^import [^']+from '[^']+'$/gm, '')
@@ -14,6 +14,12 @@ const adapter = `
 import { randomUUID, createHash, randomBytes } from 'node:crypto'
 let asset, http, fs, relationalStore, networks, workScheduler, backgroundTaskManager
 let image, systemShare, picker, photoAccessHelper, pasteboard, fileUri, zlib
+let textRecognition = { init: async () => false, recognizeText: async () => ({ value: '' }), release: async () => {} }
+let insightIntent = {
+  shareIntent: async () => {},
+  deleteEntity: async () => {},
+  deleteIntent: async () => {}
+}
 let formProvider = {
   updateForm: async () => {},
   getPublishedRunningFormInfos: async () => [],
@@ -27,8 +33,10 @@ export function installNativeAdapters(adapters) {
     image, systemShare, picker, photoAccessHelper, pasteboard, fileUri, zlib } = adapters)
   if (adapters.formProvider) formProvider = adapters.formProvider
   if (adapters.formBindingData) formBindingData = adapters.formBindingData
+  if (adapters.textRecognition) textRecognition = adapters.textRecognition
+  if (adapters.insightIntent) insightIntent = adapters.insightIntent
 }
-const canIUse = () => true
+const canIUse = cap => cap !== 'SystemCapability.AI.OCR.TextRecognition' && cap !== 'SystemCapability.AI.InsightIntent'
 const util = {
   TextDecoder: { create: () => ({ decodeToString: b => Buffer.from(b).toString('utf8') }) },
   generateRandomUUID: randomUUID,

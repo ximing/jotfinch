@@ -11,6 +11,9 @@
     { "name": "widget_note_name", "value": "单篇便签" },
     { "name": "widget_note_desc", "value": "将一篇重要备忘或清单固定在桌面随时查看" },
     { "name": "widget_quick_name", "value": "速记" },
-    { "name": "widget_quick_desc", "value": "一键新建备忘或待办的轻巧桌面入口" }
+    { "name": "widget_quick_desc", "value": "一键新建备忘或待办的轻巧桌面入口" },
+    { "name": "shortcut_new_note", "value": "新建备忘" },
+    { "name": "shortcut_new_task", "value": "新建待办" },
+    { "name": "shortcut_search", "value": "搜索备忘" }
   ]
 }

@@ -1,0 +1,224 @@
+{
+  "insightIntents": [
+    {
+      "intentName": "JumpFunctionPage",
+      "domain": "ToolsDomain",
+      "intentVersion": "1.0.1",
+      "srcEntry": "./ets/entryability/InsightIntentExecutorImpl.ets",
+      "uiAbility": {
+        "ability": "EntryAbility",
+        "executeMode": [
+          "foreground"
+        ]
+      },
+      "inputParams": [
+        {
+          "properties": {
+            "pageId": {
+              "type": "string",
+              "enum": [
+                {
+                  "value": "new_note",
+                  "displayName": "新建备忘",
+                  "keywords": [
+                    "记笔记",
+                    "写备忘",
+                    "随手记",
+                    "速记"
+                  ],
+                  "displayDescription": "在 Jotfinch 中立即新建一篇备忘",
+                  "icon": ""
+                },
+                {
+                  "value": "new_task",
+                  "displayName": "新建待办",
+                  "keywords": [
+                    "加待办",
+                    "待办事项",
+                    "清单"
+                  ],
+                  "displayDescription": "在 Jotfinch 中快速添加一条待办清单",
+                  "icon": ""
+                },
+                {
+                  "value": "search",
+                  "displayName": "搜索备忘",
+                  "keywords": [
+                    "查笔记",
+                    "找备忘"
+                  ],
+                  "displayDescription": "按关键词搜索 Jotfinch 备忘与待办",
+                  "icon": ""
+                },
+                {
+                  "value": "tasks",
+                  "displayName": "查看待办",
+                  "keywords": [
+                    "全部待办",
+                    "清单列表"
+                  ],
+                  "displayDescription": "查看 Jotfinch 全部待办事项",
+                  "icon": ""
+                },
+                {
+                  "value": "pinned",
+                  "displayName": "已置顶备忘",
+                  "keywords": [
+                    "置顶笔记"
+                  ],
+                  "displayDescription": "查看 Jotfinch 中已置顶的重要备忘",
+                  "icon": ""
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "intentName": "CreateNote",
+      "domain": "ToolsDomain",
+      "intentVersion": "1.0.1",
+      "srcEntry": "./ets/entryability/InsightIntentExecutorImpl.ets",
+      "displayName": "新建备忘",
+      "displayDescription": "在 Jotfinch 中新建一篇备忘，支持标题、正文和文件夹",
+      "keywords": [
+        "新建备忘",
+        "记笔记",
+        "写备忘",
+        "随手记",
+        "速记"
+      ],
+      "uiAbility": {
+        "ability": "EntryAbility",
+        "executeMode": [
+          "foreground",
+          "background"
+        ]
+      },
+      "inputParams": [
+        {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "description": "备忘标题（可选）"
+            },
+            "content": {
+              "type": "string",
+              "description": "备忘正文内容（可选，后台执行时标题或正文至少提供一项）"
+            },
+            "folder": {
+              "type": "string",
+              "description": "目标文件夹名称（可选）"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "intentName": "CreateTask",
+      "domain": "ToolsDomain",
+      "intentVersion": "1.0.1",
+      "srcEntry": "./ets/entryability/InsightIntentExecutorImpl.ets",
+      "displayName": "新建待办",
+      "displayDescription": "在 Jotfinch 中添加一条待办事项",
+      "keywords": [
+        "新建待办",
+        "加待办",
+        "待办事项",
+        "清单"
+      ],
+      "uiAbility": {
+        "ability": "EntryAbility",
+        "executeMode": [
+          "foreground",
+          "background"
+        ]
+      },
+      "inputParams": [
+        {
+          "type": "object",
+          "properties": {
+            "content": {
+              "type": "string",
+              "description": "待办事项内容"
+            },
+            "folder": {
+              "type": "string",
+              "description": "目标文件夹名称（可选）"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "intentName": "SearchNotes",
+      "domain": "ToolsDomain",
+      "intentVersion": "1.0.1",
+      "srcEntry": "./ets/entryability/InsightIntentExecutorImpl.ets",
+      "displayName": "搜索备忘",
+      "displayDescription": "在 Jotfinch 中搜索备忘和待办",
+      "keywords": [
+        "搜索备忘",
+        "查笔记",
+        "找备忘"
+      ],
+      "uiAbility": {
+        "ability": "EntryAbility",
+        "executeMode": [
+          "foreground"
+        ]
+      },
+      "inputParams": [
+        {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "搜索关键词（可选）"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "intentName": "ViewNote",
+      "domain": "ToolsDomain",
+      "intentVersion": "1.0.1",
+      "srcEntry": "./ets/entryability/InsightIntentExecutorImpl.ets",
+      "displayName": "查看备忘",
+      "displayDescription": "打开指定 Jotfinch 备忘详情",
+      "keywords": [
+        "查看备忘",
+        "打开笔记",
+        "便签"
+      ],
+      "uiAbility": {
+        "ability": "EntryAbility",
+        "executeMode": [
+          "foreground"
+        ]
+      },
+      "form": {
+        "ability": "FormAbility",
+        "formName": "note"
+      },
+      "inputParams": [
+        {
+          "type": "object",
+          "properties": {
+            "entityId": {
+              "type": "string",
+              "description": "备忘实体 ID（UUID）"
+            },
+            "noteId": {
+              "type": "string",
+              "description": "备忘 ID（UUID，与 entityId 等价）"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

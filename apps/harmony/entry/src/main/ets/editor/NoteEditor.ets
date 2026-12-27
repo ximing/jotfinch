@@ -3,10 +3,12 @@ import { text } from '@kit.ArkGraphics2D'
 import { EditorPosition } from '../data/Workspace'
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { image } from '@kit.ImageKit'
-import { Block, makeNote, Note, Run, sameBlocks } from '../data/Model'
+import { Block, BUNDLE_NAME, makeNote, Note, Run, sameBlocks } from '../data/Model'
 import { Store, storeFor } from '../data/Store'
 import { editorCommand, format, highlightSegments, insertPhotos, kind, MAX_HIGHLIGHTS, Point, Positions, replace, styleAt, textOf, toolWidth, withBlocks } from './Editing'
-import { decodePreview, exportZip, pickPhotos } from './Transfer'
+import { decodePreview, exportZip, importImageUris, pickPhotos, SharedDraft } from './Transfer'
+import { canScanDocument, DocScanSheet } from './DocScan'
+import { allowedDropTypes, buildImagePathDragData, buildTextDragData, DROP_OPTIONS, hasDroppableContent, loadDropDraft } from './DragDrop'
 import { PhotoViewer } from './Viewer'
 import { dateTime } from '../pages/Library'
 import { palette } from '../pages/Palette'
@@ -66,6 +68,9 @@ export struct NoteEditor {
   private importId: number = 0
   private picking: boolean = false
   @State private photoOpen: boolean = false
+  @State private scanOpen: boolean = false
+  @State private dragOver: boolean = false
+  private dropKey: string = ''
   @State private photoPath: string = ''
   private photoOwner: () => boolean = () => false
   private doc: Note = makeNote()
@@ -118,6 +123,15 @@ export struct NoteEditor {
     clearTimeout(this.thumbRedrawTimer)
     this.importId++
     this.thumbGen++
+    this.dragOver = false
+    this.scanOpen = false
+    if (this.dropKey) {
+      const key = this.dropKey
+      this.dropKey = ''
+      try {
+        this.getUIContext().getDragController().cancelDataLoading(key)
+      } catch (_) { /* Loading may have already completed or detached. */ }
+    }
     if (this.ready) {
       try {
         this.controller.deleteSpans()
@@ -139,6 +153,8 @@ export struct NoteEditor {
       this.editedAt = 0
       this.updateUndo()
       this.photoOpen = false
+      this.scanOpen = false
+      this.dragOver = false
       this.positions = new Positions(this.doc.blocks)
       if (changed) {
         this.importId++
@@ -530,6 +546,21 @@ export struct NoteEditor {
     } catch (_) { /* The view may have closed while waiting for a system picker. */ }
   }
 
+  private insertPhotoBlocks(blockId: string, pictures: Block[]): void {
+    const row = this.doc.blocks.findIndex((b: Block) => b.id === blockId)
+    if (row < 0) throw new Error('段落已变更')
+    const result = insertPhotos(this.doc.blocks, row, pictures)
+    // First commit the note and attachment queue. A storage failure leaves
+    // the editor, selection and undo history untouched.
+    const saved = this.onInsert(withBlocks(this.doc, result.blocks), this.doc)
+    if (!saved) throw new Error('无法保存原图')
+    this.remember(this.start)
+    this.doc = saved
+    this.positions = new Positions(saved.blocks)
+    this.draw(this.positions.offset(result.caret))
+    this.reveal()
+  }
+
   private async addPictures(documents: boolean): Promise<void> {
     if (this.picking) return
     this.picking = true
@@ -541,18 +572,7 @@ export struct NoteEditor {
     try {
       await pickPhotos(context, this.store, documents, valid, (pictures: Block[]) => {
         if (!valid()) throw new Error('已取消导入')
-        const row = this.doc.blocks.findIndex((b: Block) => b.id === blockId)
-        if (row < 0) throw new Error('段落已变更')
-        const result = insertPhotos(this.doc.blocks, row, pictures)
-        // First commit the note and attachment queue. A storage failure leaves
-        // the editor, selection and undo history untouched.
-        const saved = this.onInsert(withBlocks(this.doc, result.blocks), this.doc)
-        if (!saved) throw new Error('无法保存原图')
-        this.remember(this.start)
-        this.doc = saved
-        this.positions = new Positions(saved.blocks)
-        this.draw(this.positions.offset(result.caret))
-        this.reveal()
+        this.insertPhotoBlocks(blockId, pictures)
       }, (count: number) => { this.imported = count })
     } catch (_) {
       if (valid()) this.toast('未添加图片。请检查存储空间，选择 10 MiB、6400 万像素以内的 JPEG、PNG 或 WebP')
@@ -562,12 +582,138 @@ export struct NoteEditor {
     }
   }
 
+  private async importUris(uris: string[]): Promise<void> {
+    if (!uris.length || this.doc.deleted) return
+    if (this.picking) {
+      this.toast('正在导入图片，请稍候')
+      return
+    }
+    this.picking = true
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext
+    const request = ++this.importId
+    const id = this.doc.id
+    const blockId = this.doc.blocks[this.positions.at(this.start).row].id
+    const valid = (): boolean => this.ready && this.importId === request && this.doc.id === id && !this.doc.deleted
+    const bundleName = context.applicationInfo?.name || BUNDLE_NAME
+    try {
+      await importImageUris(this.store, uris, valid, (pictures: Block[]) => {
+        if (!valid()) throw new Error('已取消导入')
+        this.insertPhotoBlocks(blockId, pictures)
+      }, (count: number) => { this.imported = count }, bundleName)
+    } catch (_) {
+      if (valid()) this.toast('未添加图片。请检查存储空间，选择 10 MiB、6400 万像素以内的 JPEG、PNG 或 WebP')
+    } finally {
+      this.picking = false
+      this.imported = 0
+    }
+  }
+
+  private openScanner(): void {
+    if (this.picking || this.doc.deleted || !canScanDocument()) return
+    this.controller.stopEditing()
+    this.scanOpen = true
+  }
+
+  private selectedText(a: Point, b: Point): string {
+    const parts: string[] = []
+    for (let row = a.row; row <= b.row; row++) {
+      const block = this.doc.blocks[row]
+      if (!block || block.type === 'image') continue
+      const full = textOf(block)
+      const from = row === a.row ? a.col : 0
+      const to = row === b.row ? b.col : full.length
+      parts.push(full.slice(from, to))
+    }
+    return parts.join('\n')
+  }
+
+  private handleDragStart(event: DragEvent): void {
+    if (!this.ready || this.end <= this.start) return
+    const a = this.positions.at(this.start)
+    const b = this.positions.at(this.end)
+    if (a.row === b.row && this.doc.blocks[a.row]?.type === 'image') {
+      const path = this.store.imagePath(this.doc.blocks[a.row].attachmentId ?? '')
+      if (this.readable(path)) {
+        const data = buildImagePathDragData(path)
+        if (data) event.setData(data)
+      }
+      return
+    }
+    const data = buildTextDragData(this.selectedText(a, b))
+    if (data) event.setData(data)
+  }
+
+  private applyDrop(noteId: string, draft: SharedDraft): void {
+    if (!this.ready || this.doc.id !== noteId || this.doc.deleted) return
+    if (!hasDroppableContent(draft)) {
+      this.toast('不支持拖入此内容')
+      return
+    }
+    if (draft.text) {
+      if (this.activeQuery) this.activeQuery = ''
+      const a = this.positions.at(this.start)
+      const b = this.positions.at(this.end)
+      const first = this.doc.blocks[a.row]
+      const explicit = this.typing && this.typingAt === this.start ? this.typing : undefined
+      const style = explicit ?? styleAt(first, a.col)
+      this.remember(this.start)
+      const result = replace(this.doc.blocks, a, b, draft.text, style)
+      const pos = new Positions(result.blocks).offset(result.caret)
+      this.typing = undefined
+      this.typingAt = pos
+      this.commit(result.blocks, true, pos, pos, true)
+    }
+    if (draft.uris.length > 0) {
+      this.importUris(draft.uris)
+    }
+  }
+
+  private handleDrop(event: DragEvent): void {
+    this.dragOver = false
+    if (!this.ready || this.doc.deleted) {
+      event.setResult(DragResult.DRAG_CANCELED)
+      return
+    }
+    const id = this.doc.id
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext
+    const bundleName = context.applicationInfo?.name || BUNDLE_NAME
+    this.dropKey = loadDropDraft(event, bundleName, (draft: SharedDraft) => {
+      this.dropKey = ''
+      this.applyDrop(id, draft)
+    }, () => {
+      this.dropKey = ''
+      if (this.ready && this.doc.id === id) this.toast('无法读取拖入的内容')
+    })
+    // Set result synchronously so RichEditor does not run its own default drop handler.
+    event.setResult(DragResult.DRAG_SUCCESSFUL)
+  }
+
   @Builder
   private pictureSources() {
     Menu() {
       MenuItem({ content: '从图库选择' }).onClick(() => this.addPictures(false))
       MenuItem({ content: '从文件选择' }).onClick(() => this.addPictures(true))
+      if (canScanDocument()) {
+        MenuItem({ content: '扫描文档' }).onClick(() => this.openScanner())
+      }
     }
+  }
+
+  @Builder
+  private scanner() {
+    DocScanSheet({
+      onComplete: (uris: string[]) => {
+        this.scanOpen = false
+        this.importUris(uris)
+      },
+      onCancel: () => {
+        this.scanOpen = false
+      },
+      onError: () => {
+        this.scanOpen = false
+        this.toast('文档扫描失败，请重试')
+      }
+    })
   }
 
   private async exportCurrent(): Promise<void> {
@@ -721,7 +867,31 @@ export struct NoteEditor {
           .onKeyPreIme((event: KeyEvent) => this.shortcut(event))
           .onSelectionChange((r: RichEditorRange) => this.selection(r))
           .onDidChange((before: TextRange, after: TextRange) => this.input(before, after))
+          .draggable(!this.note.deleted)
+          .onDragStart((event: DragEvent) => { this.handleDragStart(event) })
+          .allowDrop(this.note.deleted ? null : allowedDropTypes())
+          .onDragEnter((event: DragEvent) => {
+            if (!this.note.deleted) {
+              this.dragOver = true
+              event.setResult(DragResult.DROP_ENABLED)
+              event.dragBehavior = DragBehavior.COPY
+            }
+          })
+          .onDragMove((event: DragEvent) => {
+            if (!this.note.deleted) {
+              event.setResult(DragResult.DROP_ENABLED)
+              event.dragBehavior = DragBehavior.COPY
+            }
+          })
+          .onDragLeave(() => { this.dragOver = false })
+          .onDrop((event: DragEvent) => { this.handleDrop(event) }, DROP_OPTIONS)
       }.width('100%').layoutWeight(1).align(Alignment.TopStart)
+      .border({
+        width: this.dragOver ? 2 : 0,
+        color: this.dragOver ? palette(this.dark).accent : Color.Transparent,
+        radius: this.dragOver ? 12 : 0
+      })
+      .bindContentCover($$this.scanOpen, this.scanner)
       .onScrollStop(() => this.session.changed())
       .onAreaChange((_old: Area, area: Area) => {
         const height = Number(area.height)

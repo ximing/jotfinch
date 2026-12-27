@@ -42,7 +42,7 @@ async function withFile<T>(path: string, flags: number, action: (fd: number) => 
 }
 
 // External Wants must never be able to turn an app-private absolute path into a shared attachment.
-function externalFile(uri: string, bundleName: string = BUNDLE_NAME): boolean {
+export function externalFile(uri: string, bundleName: string = BUNDLE_NAME): boolean {
   const self = (bundleName || BUNDLE_NAME).toLowerCase()
   return /^file:\/\/[a-zA-Z0-9_.-]+\//.test(uri) && !uri.toLowerCase().startsWith('file://' + self + '/') &&
     !/(^|\/)\.\.(\/|$)|%2e%2e|%00/i.test(uri)
@@ -188,14 +188,10 @@ async function selectedFiles(context: common.UIAbilityContext, documents: boolea
   }
 }
 
-export async function pickPhotos(context: common.UIAbilityContext, store: Store, documents: boolean,
-  valid: () => boolean, insert: (pictures: Block[]) => void,
-  progress: (count: number) => void = () => {}): Promise<void> {
-  const batch = store.beginImages()
+async function runImageBatch(batch: ImageBatch, uris: string[], valid: () => boolean,
+  insert: (pictures: Block[]) => void, progress: (count: number) => void,
+  bundleName: string): Promise<void> {
   try {
-    const uris = await selectedFiles(context, documents)
-    if (!uris.length) return
-    const bundleName = context.applicationInfo?.name || BUNDLE_NAME
     const pictures = await importPhotos(batch, uris, valid, progress, bundleName)
     batch.verify()
     if (!valid()) throw new Error('已取消导入')
@@ -204,6 +200,30 @@ export async function pickPhotos(context: common.UIAbilityContext, store: Store,
     batch.rollback()
     throw new Error((error as Error).message || '未能添加图片')
   }
+}
+
+export async function importImageUris(store: Store, uris: string[], valid: () => boolean,
+  insert: (pictures: Block[]) => void, progress: (count: number) => void = () => {},
+  bundleName: string = BUNDLE_NAME): Promise<void> {
+  if (!uris.length) return
+  const batch = store.beginImages()
+  await runImageBatch(batch, uris, valid, insert, progress, bundleName)
+}
+
+export async function pickPhotos(context: common.UIAbilityContext, store: Store, documents: boolean,
+  valid: () => boolean, insert: (pictures: Block[]) => void,
+  progress: (count: number) => void = () => {}): Promise<void> {
+  const batch = store.beginImages()
+  let uris: string[]
+  try {
+    uris = await selectedFiles(context, documents)
+  } catch (error) {
+    batch.rollback()
+    throw new Error((error as Error).message || '未能添加图片')
+  }
+  if (!uris.length) return
+  const bundleName = context.applicationInfo?.name || BUNDLE_NAME
+  await runImageBatch(batch, uris, valid, insert, progress, bundleName)
 }
 
 export async function appendShare(store: Store, target: string, folder: string, draft: SharedDraft,

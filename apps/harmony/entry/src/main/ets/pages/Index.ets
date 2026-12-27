@@ -7,8 +7,9 @@ import { CardRoute, parseCardRoute } from '../data/WidgetData'
 import { Workspace } from '../data/Workspace'
 import { sharePrivacy } from '../entryability/SharePrivacy'
 import { EditorSession, NoteEditor } from '../editor/NoteEditor'
+import { allowedDropTypes, DROP_OPTIONS, hasDroppableContent, loadDropDraft } from '../editor/DragDrop'
 import { HistoryViewer } from '../editor/Viewer'
-import { exportZip, SharedDraft } from '../editor/Transfer'
+import { appendShare, exportZip, SharedDraft } from '../editor/Transfer'
 import { ADD, CLOSE, DOTS, FOLDER, glyph, NOTES, PANEL, PIN, TRASH } from './Glyph'
 import { Counts, Filter, FolderItem, Matches, plain, Preview, targetOf, titleOf } from '../data/LibraryIndex'
 import { dialogArea, DialogArea, drawerTarget, drawerWidth, folderError, panes, Panes, tint } from './Library'
@@ -104,6 +105,8 @@ struct Index {
   @State private pending: number = 0
   @State private paused: boolean = false
   @State private expired: boolean = false
+  @State private dropTarget: string = ''
+  private dropBusy: boolean = false
 
   aboutToAppear(): void {
     this.appearance()
@@ -257,14 +260,40 @@ struct Index {
       }
       this.toast('原备忘已移出')
     }
+    if (route.action === 'search') {
+      this.browse(resolvedSection, folder, route.tasks)
+      if (!this.layout.split) this.active = undefined
+      if (route.query) {
+        this.query = route.query
+        this.resetList()
+      } else {
+        setTimeout(() => {
+          try {
+            this.getUIContext().getFocusController().requestFocus('library-search')
+          } catch (_) { /* Focus is best effort during window transition. */ }
+        }, 50)
+      }
+      return
+    }
     this.browse(resolvedSection, folder, route.action === 'newTask' ? true : route.tasks)
     if (route.action === 'newNote') {
       const note = makeNote(folder)
       note.pinned = resolvedSection === 'pinned'
+      if (route.title || route.content) {
+        const blocks: Block[] = []
+        if (route.title) blocks.push(makeBlock('title', route.title))
+        if (route.content) {
+          const lines = route.content.replace(/\r\n?/g, '\n').split('\n')
+          lines.forEach((line: string, index: number) => {
+            blocks.push(makeBlock(!route.title && index === 0 ? 'title' : 'text', line))
+          })
+        }
+        if (blocks.length) note.blocks = blocks
+      }
       this.openNote(note)
       this.firstEdit = false
     } else if (route.action === 'newTask') {
-      this.show('task')
+      this.show('task', route.title || route.content || '')
     } else if (!this.layout.split) {
       this.active = undefined
     }
@@ -645,8 +674,44 @@ struct Index {
       this.toggle(row.id)
     } else {
       const note = this.fresh(row.id)
-      if (note) this.openNote(note, targetOf(note, row, this.needle), this.needle)
+      if (note) {
+        this.openNote(note, targetOf(note, row, this.needle, (id: string) => this.store.library.ocrText(id)),
+          this.needle)
+      }
     }
+  }
+
+  private handleDropCreate(event: DragEvent, targetFolder: string, pinned: boolean = false): void {
+    this.dropTarget = ''
+    if (this.dropBusy || !this.canLeave()) {
+      event.setResult(DragResult.DRAG_FAILED)
+      return
+    }
+    event.setResult(DragResult.DRAG_SUCCESSFUL)
+    const owner = this.space
+    const valid = this.store.sessionValid()
+    const bundle = this.context.applicationInfo?.name
+    this.dropBusy = true
+    loadDropDraft(event, bundle, (draft: SharedDraft) => {
+      if (!hasDroppableContent(draft) || !valid() || this.space !== owner) {
+        this.dropBusy = false
+        return
+      }
+      appendShare(this.store, '', targetFolder, draft, () => valid() && this.space === owner, () => {}, bundle)
+        .then((saved: Note) => {
+          if (pinned && !saved.pinned) {
+            saved.pinned = true
+            this.store.save(saved, false)
+          }
+          this.refresh()
+          this.openNote(saved)
+          this.toast(targetFolder ? '已保存到「' + targetFolder + '」' : '已拖入新建备忘')
+        })
+        .catch(() => {
+          if (valid() && this.space === owner) this.toast('无法导入拖入的内容，请检查图片格式和大小')
+        })
+        .finally(() => { this.dropBusy = false })
+    }, () => { this.dropBusy = false })
   }
 
   private hold(row: Preview): void {
@@ -996,6 +1061,26 @@ struct Index {
     .padding({ left: 16, right: 16 }).height(this.layout.stacked ? this.layout.list : '100%')
     .visibility(!this.layout.split && this.active ? Visibility.None : Visibility.Visible)
     .flexShrink(0).backgroundColor(this.colors.bg)
+    .border({ width: this.dropTarget === '__list__' ? 2 : 0, color: this.colors.accent })
+    .allowDrop(this.section === 'trash' ? [] : allowedDropTypes())
+    .onDragEnter((event?: DragEvent) => {
+      if (this.section === 'trash' || !event) return
+      event.setResult(DragResult.DROP_ENABLED)
+      event.dragBehavior = DragBehavior.COPY
+      this.dropTarget = '__list__'
+    })
+    .onDragMove((event?: DragEvent) => {
+      if (this.section === 'trash' || !event) return
+      event.setResult(DragResult.DROP_ENABLED)
+      event.dragBehavior = DragBehavior.COPY
+    })
+    .onDragLeave(() => {
+      if (this.dropTarget === '__list__') this.dropTarget = ''
+    })
+    .onDrop((event?: DragEvent) => {
+      if (this.section === 'trash' || !event) return
+      this.handleDropCreate(event, this.section === 'folder' ? this.folder : '', this.section === 'pinned')
+    }, DROP_OPTIONS)
   }
 
   @Builder
@@ -1007,7 +1092,28 @@ struct Index {
       Text(count().toString()).fontSize(14).fontColor(this.colors.muted)
     }.width('100%').padding({ left: 11, right: 11, top: 10, bottom: 10 })
     .constraintSize({ minHeight: 48 }).borderRadius(18)
-    .backgroundColor(this.section === section && this.folder === name ? this.colors.soft : Color.Transparent)
+    .backgroundColor(this.dropTarget === section + ':' + name ||
+      (this.section === section && this.folder === name) ? this.colors.soft : Color.Transparent)
+    .border({ width: this.dropTarget === section + ':' + name ? 1.5 : 0, color: this.colors.accent })
+    .allowDrop(section === 'trash' ? [] : allowedDropTypes())
+    .onDragEnter((event?: DragEvent) => {
+      if (section === 'trash' || !event) return
+      event.setResult(DragResult.DROP_ENABLED)
+      event.dragBehavior = DragBehavior.COPY
+      this.dropTarget = section + ':' + name
+    })
+    .onDragMove((event?: DragEvent) => {
+      if (section === 'trash' || !event) return
+      event.setResult(DragResult.DROP_ENABLED)
+      event.dragBehavior = DragBehavior.COPY
+    })
+    .onDragLeave(() => {
+      if (this.dropTarget === section + ':' + name) this.dropTarget = ''
+    })
+    .onDrop((event?: DragEvent) => {
+      if (section === 'trash' || !event) return
+      this.handleDropCreate(event, section === 'folder' ? name : '', section === 'pinned')
+    }, DROP_OPTIONS)
     .onClick(() => this.browse(section, name))
     .gesture(LongPressGesture().onAction(() => {
       if (section === 'folder' && name) this.rename(name)

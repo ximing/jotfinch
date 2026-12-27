@@ -45,6 +45,7 @@ export interface LibraryReader {
   rows(filter: Filter, offset: number, limit: number): Preview[]
   live(ids: string[]): string[]
   exportIds(): string[]
+  ocrText(attachmentId: string): string
 }
 
 export function plain(block: Block): string {
@@ -61,10 +62,19 @@ export function titleOf(note: Note): string {
 
 // Resolve a search hit only when opening it. Re-check against the current body
 // since the user might tap a result just as an incoming edit moves a paragraph.
-export function targetOf(note: Note, row: Preview, query: string): string {
+export function targetOf(note: Note, row: Preview, query: string,
+  ocrLookup?: (attachmentId: string) => string): string {
   if (row.task) return row.target
   const term = query.trim().toLowerCase()
-  return term ? note.blocks.find((b: Block) => plain(b).toLowerCase().includes(term))?.id ?? '' : ''
+  if (!term) return ''
+  const textHit = note.blocks.find((b: Block) => plain(b).toLowerCase().includes(term))
+  if (textHit) return textHit.id
+  if (ocrLookup) {
+    const imageHit = note.blocks.find((b: Block) =>
+      b.type === 'image' && !!b.attachmentId && ocrLookup(b.attachmentId).toLowerCase().includes(term))
+    if (imageHit) return imageHit.id
+  }
+  return ''
 }
 
 export function createIndex(db: relationalStore.RdbStore): void {
@@ -76,8 +86,49 @@ export function createIndex(db: relationalStore.RdbStore): void {
   execute(db, 'CREATE TABLE IF NOT EXISTS tasks(space TEXT,id TEXT,block TEXT,position INTEGER,' +
     'label TEXT,checked INTEGER,folded TEXT,PRIMARY KEY(space,id,block))')
   execute(db, 'CREATE INDEX IF NOT EXISTS taskOrder ON tasks(space,checked,id,position)')
+  execute(db, 'CREATE TABLE IF NOT EXISTS image_ocr(space TEXT,id TEXT,text TEXT,folded TEXT,PRIMARY KEY(space,id))')
+  execute(db, 'CREATE TABLE IF NOT EXISTS note_images(space TEXT,id TEXT,block TEXT,attachmentId TEXT,' +
+    'PRIMARY KEY(space,id,block))')
+  execute(db, 'CREATE INDEX IF NOT EXISTS noteImageAttach ON note_images(space,attachmentId)')
   execute(db, 'CREATE INDEX IF NOT EXISTS pendingNotes ON notes(space,dirty,blocked,stamp)')
   execute(db, 'CREATE INDEX IF NOT EXISTS pendingImages ON media(space,active)')
+}
+
+async function backfillNoteImages(db: relationalStore.RdbStore): Promise<void> {
+  let done = false
+  try {
+    scan(db, "SELECT v FROM meta WHERE space='device' AND k='imageIndexVersion'", [], (row: string[]) => {
+      if (row[0] === '1') done = true
+    })
+  } catch (_) {
+    return
+  }
+  if (done) return
+  let last = 0
+  while (true) {
+    const spaces: string[] = []
+    const notes: Note[] = []
+    try {
+      atomic(db, () => {
+        scan(db, "SELECT n.rowid,n.space,n.body FROM notes n WHERE n.rowid>? AND instr(n.body,'\"attachmentId\"')>0 " +
+          'AND NOT EXISTS (SELECT 1 FROM note_images ni WHERE ni.space=n.space AND ni.id=n.id) ' +
+          'ORDER BY n.rowid LIMIT 48',
+          [last], (row: string[]) => {
+            last = Number(row[0])
+            spaces.push(row[1])
+            notes.push(JSON.parse(row[2]) as Note)
+          })
+        for (let i = 0; i < notes.length; i++) new LibraryIndex(db, spaces[i]).syncImages(notes[i])
+        if (notes.length < 48) {
+          execute(db, "INSERT OR REPLACE INTO meta VALUES ('device','imageIndexVersion','1')", [])
+        }
+      })
+    } catch (_) {
+      throw new Error('无法建立备忘索引')
+    }
+    if (notes.length < 48) return
+    await new Promise<void>((resolve) => { setTimeout(() => resolve(), 0) })
+  }
 }
 
 // Upgrading an existing installation is resumable. Only missing cards are
@@ -101,9 +152,10 @@ export async function backfillIndex(db: relationalStore.RdbStore): Promise<void>
     } catch (_) {
       throw new Error('无法建立备忘索引')
     }
-    if (notes.length < 48) return
+    if (notes.length < 48) break
     await new Promise<void>((resolve) => { setTimeout(() => resolve(), 0) })
   }
+  await backfillNoteImages(db)
 }
 
 class Query {
@@ -127,10 +179,15 @@ class Query {
     }
     if (this.term) {
       // instr, unlike LIKE, treats user-entered "%" and "_" literally.
-      this.sql += this.tasks ? ' AND (instr(c.folderKey,?) OR instr(t.folded,?) OR instr(c.titleKey,?))' :
-        ' AND (instr(c.folderKey,?) OR instr(w.folded,?))'
-      this.args.push(this.term, this.term)
-      if (this.tasks) this.args.push(this.term)
+      if (this.tasks) {
+        this.sql += ' AND (instr(c.folderKey,?) OR instr(t.folded,?) OR instr(c.titleKey,?))'
+        this.args.push(this.term, this.term, this.term)
+      } else {
+        this.sql += ' AND (instr(c.folderKey,?) OR instr(w.folded,?) OR EXISTS(' +
+          'SELECT 1 FROM note_images ni JOIN image_ocr o ON o.space=ni.space AND o.id=ni.attachmentId ' +
+          'WHERE ni.space=c.space AND ni.id=c.id AND instr(o.folded,?)>0))'
+        this.args.push(this.term, this.term, this.term)
+      }
     }
   }
 }
@@ -182,9 +239,58 @@ export class LibraryIndex implements LibraryReader {
     old.forEach((_index: number, blockId: string) => {
       execute(this.db, 'DELETE FROM tasks WHERE space=? AND id=? AND block=?', [this.space, id, blockId])
     })
+    this.syncImages(note, previous)
     execute(this.db, 'INSERT OR REPLACE INTO cards VALUES (?,?,?,?,?,?,?,?,?,?,?)',
       [this.space, id, note.updatedAt, Number(note.pinned), Number(note.deleted), note.folder, title, summary,
         Number(checks), note.folder.toLowerCase(), title.toLowerCase()])
+  }
+
+  syncImages(note: Note, previous?: Note): void {
+    const id = note.id
+    const old = new Map<string, string>()
+    if (previous) {
+      for (const block of previous.blocks) {
+        if (block.type === 'image' && block.attachmentId) old.set(block.id, block.attachmentId)
+      }
+    } else {
+      execute(this.db, 'DELETE FROM note_images WHERE space=? AND id=?', [this.space, id])
+    }
+    for (const block of note.blocks) {
+      if (block.type !== 'image' || !block.attachmentId) continue
+      const prevAttachment = old.get(block.id)
+      old.delete(block.id)
+      if (previous && prevAttachment === block.attachmentId) continue
+      execute(this.db, 'INSERT OR REPLACE INTO note_images VALUES (?,?,?,?)',
+        [this.space, id, block.id, block.attachmentId])
+    }
+    old.forEach((_attachmentId: string, blockId: string) => {
+      execute(this.db, 'DELETE FROM note_images WHERE space=? AND id=? AND block=?', [this.space, id, blockId])
+    })
+  }
+
+  putOcr(attachmentId: string, text: string): void {
+    const clean = text.replace(/\r\n?/g, '\n').trim()
+    execute(this.db, 'INSERT OR REPLACE INTO image_ocr VALUES (?,?,?,?)',
+      [this.space, attachmentId, clean, clean.toLowerCase()])
+  }
+
+  ocrText(attachmentId: string): string {
+    let text = ''
+    scan(this.db, 'SELECT text FROM image_ocr WHERE space=? AND id=?', [this.space, attachmentId],
+      (row: string[]) => { text = row[0] })
+    return text
+  }
+
+  missingOcrIds(limit: number = 32): string[] {
+    const ids: string[] = []
+    const bound = Math.max(1, Math.floor(limit))
+    scan(this.db, 'SELECT ni.attachmentId FROM note_images ni ' +
+      'JOIN cards c ON c.space=ni.space AND c.id=ni.id ' +
+      'WHERE ni.space=? AND c.deleted=0 AND NOT EXISTS ' +
+      '(SELECT 1 FROM image_ocr o WHERE o.space=ni.space AND o.id=ni.attachmentId) ' +
+      'GROUP BY ni.attachmentId ORDER BY max(c.stamp) DESC, ni.attachmentId LIMIT ?',
+      [this.space, bound], (row: string[]) => { ids.push(row[0]) })
+    return ids
   }
 
   counts(): Counts {
@@ -224,8 +330,12 @@ export class LibraryIndex implements LibraryReader {
         'ELSE c.title END,0 AS checklist,t.block,t.checked'
     } else if (q.term) {
       fields = 'c.title,CASE WHEN instr(w.folded,?)>0 THEN replace(substr(w.original,' +
-        "max(1,instr(w.folded,?)-12),140),char(10),'  ') ELSE c.folder END,c.checks,'' AS target,0 AS done"
-      args.push(q.term, q.term)
+        "max(1,instr(w.folded,?)-12),140),char(10),'  ') ELSE coalesce((SELECT '[图片识字] ' || " +
+        "replace(substr(o.text,max(1,instr(o.folded,?)-12),120),char(10),'  ') FROM note_images ni " +
+        'JOIN image_ocr o ON o.space=ni.space AND o.id=ni.attachmentId ' +
+        'WHERE ni.space=c.space AND ni.id=c.id AND instr(o.folded,?)>0 LIMIT 1),c.folder) END,' +
+        "c.checks,'' AS target,0 AS done"
+      args.push(q.term, q.term, q.term, q.term)
     }
     const order = q.tasks ? 't.checked,c.pinned DESC,c.stamp DESC,c.id,t.position' : 'c.pinned DESC,c.stamp DESC,c.id'
     const sql = 'SELECT c.id,c.stamp,c.pinned,c.folder,' + fields + q.sql + ' ORDER BY ' + order + ' LIMIT ? OFFSET ?'

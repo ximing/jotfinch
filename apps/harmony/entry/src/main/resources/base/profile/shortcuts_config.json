@@ -1,0 +1,53 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "shortcut_new_note",
+      "label": "$string:shortcut_new_note",
+      "icon": "$media:finch_foreground",
+      "visible": true,
+      "wants": [
+        {
+          "bundleName": "plus.aimo.jotfinchos",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "action": "newNote"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "shortcut_new_task",
+      "label": "$string:shortcut_new_task",
+      "icon": "$media:finch_foreground",
+      "visible": true,
+      "wants": [
+        {
+          "bundleName": "plus.aimo.jotfinchos",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "action": "newTask",
+            "tasks": "true"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "shortcut_search",
+      "label": "$string:shortcut_search",
+      "icon": "$media:finch_foreground",
+      "visible": true,
+      "wants": [
+        {
+          "bundleName": "plus.aimo.jotfinchos",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "action": "search"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -5,6 +5,8 @@ import { http } from '@kit.NetworkKit'
 import { EditBurst, NetworkWatch, SyncWork, transient } from './SyncWork'
 import { Account, Attempt, DEFAULT_SERVER, attemptFor, loginUrl, putSecret, readSecret, removeSecret,
   validatedCode } from './Credentials'
+import { OcrQueue } from './ImageTextIndex'
+import { clearSharedIntents, deleteSharedNote, shareNoteIntent } from './IntentsBridge'
 import { Journal, createSchema } from './Journal'
 import { backfillIndex, LibraryReader } from './LibraryIndex'
 import { readWorkspace, Workspace } from './Workspace'
@@ -153,6 +155,8 @@ export class Store {
   private work: SyncWork
   private watcher: NetworkWatch = new NetworkWatch()
   private burst: EditBurst = new EditBurst()
+  private ocr: OcrQueue = new OcrQueue()
+  private sharedIntents: Set<string> = new Set<string>()
   private due: number = 0
   private editing: boolean = false
   private mediaTimer: number = -1
@@ -247,6 +251,8 @@ export class Store {
     if (persist) {
       this.meta().selectSession(account ? JSON.stringify(account) : '', account?.server || this.lastServer,
         journal.space, this.space)
+      this.sharedIntents.clear()
+      clearSharedIntents(this.context).catch(() => {})
     }
     this.cancel()
     this.account = account
@@ -262,6 +268,7 @@ export class Store {
     if (persist || this === foreground) flushWidgetRefresh(this.context, this.db)
     this.changed()
     this.schedule(0)
+    this.scheduleOcr()
   }
 
   local(): Store {
@@ -332,15 +339,40 @@ export class Store {
     }
   }
 
+  private scheduleOcr(): void {
+    if (!this.running || !this.journal) return
+    const journal = this.journal
+    const dir = this.dir
+    this.ocr.schedule(journal.space, journal, (id: string) => imagePath(dir, id), () => {
+      if (this.journal === journal) this.changed()
+    })
+  }
+
+  private shareToSystem(note: Note, force: boolean): void {
+    if (note.deleted) {
+      this.sharedIntents.delete(note.id)
+      deleteSharedNote(this.context, note.id).catch(() => {})
+      return
+    }
+    if (force && !this.sharedIntents.has(note.id)) {
+      this.sharedIntents.add(note.id)
+      shareNoteIntent(this.context, note, this.space).catch(() => {})
+    }
+  }
+
   save(note: Note, forceSnapshot: boolean = false, previous?: Note): Note {
     const result = this.current().save(note, forceSnapshot, previous)
     this.edited()
+    this.scheduleOcr()
+    this.shareToSystem(result, forceSnapshot)
     return result
   }
 
   acceptShare(id: string, folder: string, blocks: Block[]): Note {
     const saved = this.current().acceptShare(id, folder, blocks)
     this.edited()
+    this.scheduleOcr()
+    this.shareToSystem(saved, true)
     return saved
   }
 
@@ -519,10 +551,12 @@ export class Store {
     this.queueWork(true)
     this.changed()
     this.schedule(0)
+    this.scheduleOcr()
   }
 
   stop(): void {
     this.running = false
+    this.ocr.cancel()
     this.stopDbWatch()
     this.watcher.stop()
     this.cancel()
@@ -589,6 +623,7 @@ export class Store {
 
   private cancel(): void {
     this.epoch++
+    this.ocr.cancel()
     this.release()
     this.flushing = false
     clearTimeout(this.timer)
@@ -651,7 +686,10 @@ export class Store {
     let complete = false
     try {
       complete = await network.syncMedia(journal, this.dir, () => {
-        if (active()) this.changed()
+        if (active()) {
+          this.changed()
+          this.scheduleOcr()
+        }
       })
     } catch (error) {
       if (active() && error instanceof Unauthorized) this.expire()
@@ -708,6 +746,7 @@ export class Store {
       if (!active()) return
       this.failures = 0
       this.media(network, journal, active)
+      this.scheduleOcr()
       this.listen(network, journal)
       const untilStream = this.retryAt > Date.now() ? this.retryAt - Date.now() : 0
       delay = journal.dirty().length ? 500 : (this.stream ? 60000 : (untilStream > 0 ? Math.min(4000, untilStream) : 4000))

@@ -72,14 +72,19 @@ export interface WidgetPayload {
   updatedAt: number
 }
 
+export type CardRouteAction = 'openLibrary' | 'openNote' | 'newNote' | 'newTask' | 'search'
+
 export interface CardRoute {
-  action: 'openLibrary' | 'openNote' | 'newNote' | 'newTask'
+  action: CardRouteAction
   space: string
   section: string
   folder: string
   tasks: boolean
   noteId: string
   targetBlock: string
+  query?: string
+  title?: string
+  content?: string
 }
 
 export interface CardMessage {
@@ -453,6 +458,15 @@ export function toggleWidgetTask(db: relationalStore.RdbStore, rawMessage: strin
   return journal.checkTask(parsed.noteId, parsed.blockId, !parsed.checked)
 }
 
+const ROUTE_QUERY_MAX = 200
+const ROUTE_TITLE_MAX = 200
+const ROUTE_CONTENT_MAX = 20000
+
+function sanitizeRouteText(value: Object | undefined, maxLength: number): string {
+  if (typeof value !== 'string') return ''
+  return value.replace(/[\u0000\uFFFC]/g, '').slice(0, maxLength)
+}
+
 export function parseCardRoute(raw: Object | string | undefined): CardRoute | undefined {
   if (raw === undefined || raw === null) return undefined
   let data: Record<string, Object>
@@ -468,12 +482,14 @@ export function parseCardRoute(raw: Object | string | undefined): CardRoute | un
   } else {
     return undefined
   }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined
   const rawAction = data['action']
-  let action: 'openLibrary' | 'openNote' | 'newNote' | 'newTask'
+  let action: CardRouteAction
   if (rawAction === 'openLibrary') action = 'openLibrary'
   else if (rawAction === 'openNote') action = 'openNote'
   else if (rawAction === 'newNote') action = 'newNote'
   else if (rawAction === 'newTask') action = 'newTask'
+  else if (rawAction === 'search') action = 'search'
   else return undefined
   const rawSection = data['section']
   const section: string = rawSection === 'pinned' ? 'pinned' : rawSection === 'folder' ? 'folder' : 'all'
@@ -485,7 +501,14 @@ export function parseCardRoute(raw: Object | string | undefined): CardRoute | un
   const noteId = typeof rawNoteId === 'string' && isId(rawNoteId) ? rawNoteId : ''
   const rawTarget = data['targetBlock']
   const targetBlock = typeof rawTarget === 'string' && isId(rawTarget) ? rawTarget : ''
-  const tasks = data['tasks'] === true || action === 'newTask'
+  const tasks = data['tasks'] === true || data['tasks'] === 'true' || action === 'newTask'
   if (action === 'openNote' && !noteId) return undefined
-  return { action, space, section, folder, tasks, noteId, targetBlock }
+  const query = sanitizeRouteText(data['query'], ROUTE_QUERY_MAX)
+  const title = sanitizeRouteText(data['title'], ROUTE_TITLE_MAX)
+  const content = sanitizeRouteText(data['content'], ROUTE_CONTENT_MAX)
+  const route: CardRoute = { action, space, section, folder, tasks, noteId, targetBlock }
+  if (query) route.query = query
+  if (title) route.title = title
+  if (content) route.content = content
+  return route
 }

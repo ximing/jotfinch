@@ -24,6 +24,11 @@ export struct PhotoViewer {
   private geometry: PhotoGeometry = new PhotoGeometry()
   private from: PhotoFrame = initialPhoto()
   private loadGen: number = 0
+  private aiController: ImageAnalyzerController = new ImageAnalyzerController()
+  private analyzerOptions: ImageAIOptions = {
+    types: [ImageAnalyzerType.TEXT, ImageAnalyzerType.SUBJECT],
+    aiController: this.aiController
+  }
 
   aboutToAppear(): void {
     this.reload()
@@ -96,6 +101,10 @@ export struct PhotoViewer {
     }
   }
 
+  private analyzerActive(): boolean {
+    return !this.failed && this.frame.scale <= 1.05
+  }
+
   @Builder
   private action(text: string, label: string, press: () => void, enabled: () => boolean) {
     Button(text).accessibilityText(label).fontSize(text === '−' || text === '＋' ? 23 : 15)
@@ -107,10 +116,12 @@ export struct PhotoViewer {
     Column() {
       Stack() {
         if (this.bitmap) {
-          Image(this.bitmap).width('100%').height('100%').objectFit(ImageFit.Contain)
+          Image(this.bitmap, this.analyzerOptions).width('100%').height('100%').objectFit(ImageFit.Contain)
             .interpolation(ImageInterpolation.High)
-            .draggable(false).scale({ x: this.frame.scale, y: this.frame.scale })
-            .translate({ x: this.frame.x, y: this.frame.y }).accessibilityText('图片，双击或双指缩放')
+            .draggable(false)
+            .enableAnalyzer(this.analyzerActive())
+            .scale({ x: this.frame.scale, y: this.frame.scale })
+            .translate({ x: this.frame.x, y: this.frame.y }).accessibilityText('图片，双击或双指缩放，长按识图')
             .onComplete((event) => {
               if (!event || !event.width || !event.height) return
               this.geometry.imageWidth = event.width
@@ -127,6 +138,13 @@ export struct PhotoViewer {
         this.geometry.width = Number(current.width)
         this.geometry.height = Number(current.height)
         this.clamp()
+      })
+      .onGestureJudgeBegin((gestureInfo: GestureInfo, _event: BaseGestureEvent): GestureJudgeResult => {
+        if (!gestureInfo.isSystemGesture && gestureInfo.type === GestureControl.GestureType.PAN_GESTURE &&
+          this.frame.scale <= 1.05) {
+          return GestureJudgeResult.REJECT
+        }
+        return GestureJudgeResult.CONTINUE
       })
       .gesture(GestureGroup(GestureMode.Exclusive,
         TapGesture({ count: 2 }).onAction((event: GestureEvent) => {
