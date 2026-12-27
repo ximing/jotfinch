@@ -79,6 +79,11 @@ export default class EntryAbility extends UIAbility {
         bottom = Math.max(bottom, area.bottomRect.height)
       } catch (_) { /* Optional on external displays. */ }
     }
+    // RESIZE_WITH_CARET already ends the page at the docked keyboard.
+    // A floating or physical keyboard leaves the navigation inset in place.
+    try {
+      if (win.getWindowAvoidArea(window.AvoidAreaType.TYPE_KEYBOARD).bottomRect.height > 0) bottom = 0
+    } catch (_) { /* Keep the system inset if keyboard geometry is unavailable. */ }
     try {
       if (display.isFoldable() && display.getFoldStatus() !== display.FoldStatus.FOLD_STATUS_FOLDED) {
         const region = display.getCurrentFoldCreaseRegion()

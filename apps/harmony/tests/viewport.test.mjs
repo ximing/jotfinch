@@ -34,3 +34,49 @@ test('entry ability respects the system rotation lock switch', () => {
   const home = manifest.abilities.find(a => a.name === manifest.mainElement)
   assert.equal(home.orientation, 'auto_rotation_restricted')
 })
+
+test('a docked keyboard replaces the navigation inset until the keyboard closes', async () => {
+  const ability = readFileSync(new URL('EntryAbility.ets', source), 'utf8').replace(/^import .*$/gm, '')
+  const adapters = `
+    class UIAbility {}
+    const display = { isFoldable: () => false }
+    const window = { AvoidAreaType: {
+      TYPE_SYSTEM: 'system', TYPE_CUTOUT: 'cutout', TYPE_NAVIGATION_INDICATOR: 'nav', TYPE_KEYBOARD: 'ime'
+    } }
+    const KeyboardAvoidMode = { RESIZE_WITH_CARET: 'resize' }
+    export const insets = {}
+    const AppStorage = { setOrCreate: (key, value) => { insets[key] = value } }
+  `
+  const runtime = adapters + js + stripTypeScriptTypes(ability)
+  const { default: Entry, insets } = await import('data:text/javascript;base64,' + Buffer.from(runtime).toString('base64'))
+  const events = new Map()
+  const heights = { system: 20, cutout: 0, nav: 94, ime: 0 }
+  const win = {
+    setWindowLayoutFullScreen: async () => {},
+    getWindowProperties: () => ({ windowRect: view }),
+    getUIContext: () => ({ vp2px: () => 2, setKeyboardAvoidMode() {} }),
+    on: (name, callback) => events.set(name, callback),
+    off: name => events.delete(name),
+    getWindowAvoidArea(type) {
+      if (!(type in heights)) throw Error('unavailable')
+      return {
+        topRect: { height: type === 'system' ? 132 : 0 }, bottomRect: { height: heights[type] },
+        leftRect: { width: type === 'cutout' ? 36 : 0 }, rightRect: { width: 0 }
+      }
+    }
+  }
+  const entry = new Entry()
+  await entry.onWindowStageCreate({ getMainWindowSync: () => win, loadContent: async () => {} })
+  assert.equal(insets.insetBottom, 47)
+  for (const height of [1060, 800, 0, 960]) {
+    heights.ime = height
+    events.get('avoidAreaChange')()
+    assert.deepEqual([insets.insetTop, insets.insetLeft, insets.insetBottom], [66, 18, height ? 0 : 47])
+  }
+  delete heights.ime
+  heights.nav = 64
+  events.get('avoidAreaChange')()
+  assert.equal(insets.insetBottom, 32)
+  entry.onWindowStageDestroy()
+  assert.equal(events.size, 0)
+})

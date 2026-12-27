@@ -1452,11 +1452,26 @@ struct Index {
     }.width('100%').height('100%').padding(30).justifyContent(FlexAlign.Center)
   }
 
+  // Extend the pane touching each system bar through its safe area.
+  @Builder
+  private systemInset(top: boolean) {
+    Row() {
+      if (this.layout.split && !this.layout.stacked) {
+        Row().width(this.layout.side + this.layout.list).height('100%')
+        Row().width(this.layout.gap).height('100%').backgroundColor(this.colors.line)
+      }
+      if (this.layout.split && (!this.layout.stacked || !top)) {
+        Row().layoutWeight(1).height('100%').backgroundColor(this.colors.editor)
+      }
+    }.width('100%').height(top ? this.insetTop : this.insetBottom)
+  }
+
   build() {
-    Stack() {
+    Column() {
       if (!this.opened) {
         this.opening()
       } else {
+        this.systemInset(true)
         Stack({ alignContent: Alignment.Start }) {
           // All fold states share one editor mount and one list controller. Resizing
           // must not recreate a RichEditor, lose composition, or select another note.
@@ -1499,14 +1514,16 @@ struct Index {
           } else if (this.panel) {
             this.dialog()
           }
-        }.width('100%').height('100%').clip(true)
+        }.width('100%').layoutWeight(1).clip(true)
         .onAreaChange((_oldArea: Area, area: Area) => {
           this.widthVp = Number(area.width)
           this.heightVp = Number(area.height)
           this.reflow()
         })
+        this.systemInset(false)
       }
-    }.width('100%').height('100%').backgroundColor(this.colors.bg)
-    .padding({ top: this.insetTop, bottom: this.insetBottom, left: this.insetLeft, right: this.insetRight })
+    }.width('100%').height('100%')
+    .backgroundColor(this.opened && this.active && !this.layout.split ? this.colors.editor : this.colors.bg)
+    .padding({ left: this.insetLeft, right: this.insetRight })
   }
 }
