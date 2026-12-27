@@ -427,8 +427,11 @@ test('share two originals, read through a clipboard cache URI, save a copy and u
     }) },
     picker: { DocumentViewPicker: class { async save() { fs.writeFileSync(dst, ''); return [dst] } } },
     pasteboard: {
-      createData: (_, url) => url,
-      getSystemPasteboard: () => ({ setData: async uri => { clipboard = uri } })
+      ShareOption: { LOCALDEVICE: 'local' },
+      createData: (_, uri) => ({
+        uri, getProperty: () => ({}), setProperty(property) { this.property = property }
+      }),
+      getSystemPasteboard: () => ({ setData: async data => { clipboard = data } })
     },
     fileUri: { getUriFromPath: p => pathToFileURL(p).href },
     zlib: { compressFile: async (cwd, out) => execFileSync('zip', ['-q', '-r', out, '.'], { cwd }) }
@@ -444,8 +447,9 @@ test('share two originals, read through a clipboard cache URI, save a copy and u
   assert.equal(new Set(paths).size, 2)
   for (let i = 0; i < 2; i++) assert.deepEqual(fs.readFileSync(paths[i]), originals[i])
   await kit.copyPhoto(context, paths[0], store.sessionValid())
-  assert.equal(fileURLToPath(clipboard).startsWith(join(cacheDir, 'clipboard') + '/'), true)
-  assert.deepEqual(fs.readFileSync(new URL(clipboard)), originals[0])
+  assert.equal(clipboard.property.shareOption, 'local')
+  assert.equal(fileURLToPath(clipboard.uri).startsWith(join(cacheDir, 'clipboard') + '/'), true)
+  assert.deepEqual(fs.readFileSync(new URL(clipboard.uri)), originals[0])
   await kit.savePhoto(context, paths[1], store.sessionValid())
   assert.deepEqual(fs.readFileSync(dst), originals[1])
   await kit.exportZip(context, store, store.library.exportIds())
