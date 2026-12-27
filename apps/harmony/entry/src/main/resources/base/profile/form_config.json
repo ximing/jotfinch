@@ -1,0 +1,83 @@
+{
+  "forms": [
+    {
+      "name": "notes",
+      "displayName": "$string:widget_notes_name",
+      "description": "$string:widget_notes_desc",
+      "src": "./ets/widget/pages/NotesCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDynamic": true,
+      "isDefault": true,
+      "updateEnabled": true,
+      "scheduledUpdateTime": "00:00",
+      "updateDuration": 2,
+      "defaultDimension": "2*4",
+      "supportDimensions": ["2*2", "2*4", "4*4"],
+      "formConfigAbility": "ability://FormEditAbility"
+    },
+    {
+      "name": "tasks",
+      "displayName": "$string:widget_tasks_name",
+      "description": "$string:widget_tasks_desc",
+      "src": "./ets/widget/pages/TasksCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDynamic": true,
+      "isDefault": false,
+      "updateEnabled": true,
+      "scheduledUpdateTime": "00:00",
+      "updateDuration": 2,
+      "defaultDimension": "2*4",
+      "supportDimensions": ["2*2", "2*4", "4*4"],
+      "formConfigAbility": "ability://FormEditAbility"
+    },
+    {
+      "name": "note",
+      "displayName": "$string:widget_note_name",
+      "description": "$string:widget_note_desc",
+      "src": "./ets/widget/pages/NoteStickyCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDynamic": true,
+      "isDefault": false,
+      "updateEnabled": true,
+      "scheduledUpdateTime": "00:00",
+      "updateDuration": 2,
+      "defaultDimension": "2*2",
+      "supportDimensions": ["2*2", "2*4", "4*4"],
+      "formConfigAbility": "ability://FormEditAbility"
+    },
+    {
+      "name": "quick",
+      "displayName": "$string:widget_quick_name",
+      "description": "$string:widget_quick_desc",
+      "src": "./ets/widget/pages/QuickCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDynamic": true,
+      "isDefault": false,
+      "updateEnabled": true,
+      "scheduledUpdateTime": "00:00",
+      "updateDuration": 2,
+      "defaultDimension": "1*2",
+      "supportDimensions": ["1*2", "2*2"]
+    }
+  ]
+}

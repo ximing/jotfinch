@@ -1,6 +1,7 @@
 import { Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit'
 import { display, KeyboardAvoidMode, window } from '@kit.ArkUI'
 import { storeFor } from '../data/Store'
+import { parseCardRoute } from '../data/WidgetData'
 import { readShare } from '../editor/Transfer'
 import { projectHinge, Rect } from './Viewport'
 
@@ -34,6 +35,12 @@ export default class EntryAbility extends UIAbility {
         await store.callback(want.uri)
       } catch (_) {
         AppStorage.setOrCreate('entryNotice', '登录未完成，请重新尝试')
+      }
+    } else if (want.parameters) {
+      const route = parseCardRoute(want.parameters['params'] as Object | string | undefined) ??
+        parseCardRoute(want.parameters as Object)
+      if (route) {
+        AppStorage.setOrCreate('cardRoute', JSON.stringify(route))
       }
     }
   }

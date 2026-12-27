@@ -10,6 +10,7 @@ import { backfillIndex, LibraryReader } from './LibraryIndex'
 import { readWorkspace, Workspace } from './Workspace'
 import { Block, Note, uuid, Version } from './Model'
 import { Network, Unauthorized, accountSpace, exchange, imagePath, writeImage } from './Network'
+import { flushWidgetRefresh, refreshAllForms, scheduleWidgetRefresh } from './WidgetBridge'
 
 let database: Promise<relationalStore.RdbStore> | undefined
 let foreground: Store | undefined
@@ -77,7 +78,9 @@ export async function backgroundSync(context: common.Context, cancelled: () => b
     const token = readSecret(account.key)
     if (!token) return
     const network = new Network(account, token, active)
-    await network.sync(journal, directory(context, journal.space), () => {})
+    let updated = false
+    await network.sync(journal, directory(context, journal.space), () => { updated = true })
+    if (updated) await refreshAllForms(context, db)
   } catch (error) {
     if (error instanceof Unauthorized && current()) {
       removeSecret(account.key)
@@ -241,6 +244,7 @@ export class Store {
     this.journal = journal
     if (account) this.lastServer = account.server
     if (persist || this === foreground) this.queueWork(true)
+    if (persist || this === foreground) flushWidgetRefresh(this.context, this.db)
     this.changed()
     this.schedule(0)
   }
@@ -306,6 +310,7 @@ export class Store {
   private edited(): void {
     if (this.refused.size) this.refused = new Set<string>(this.current().blocked())
     this.changed()
+    scheduleWidgetRefresh(this.context, this.db)
     if (this.token && !this.pausedSync) {
       this.work.update(this.space, true)
       this.schedule(this.burst.delay(Date.now()), true)
@@ -343,6 +348,7 @@ export class Store {
   addFolder(name: string): void {
     this.current().editFolder('', name.trim())
     this.changed()
+    scheduleWidgetRefresh(this.context, this.db)
   }
 
   renameFolder(from: string, to: string): void {
@@ -474,6 +480,7 @@ export class Store {
     this.checkpoint()
     this.stop()
     if (!this.journal) return
+    flushWidgetRefresh(this.context, this.db)
     this.queueWork(true)
     if (!this.account || !this.token || this.pausedSync) return
     const epoch = this.epoch
@@ -483,8 +490,10 @@ export class Store {
       if (active()) this.cancel()
     })
     const network = new Network(this.account, this.token, active)
+    let updated = false
     try {
-      await network.sync(this.current(), this.dir, () => {})
+      await network.sync(this.current(), this.dir, () => { updated = true })
+      if (updated) await refreshAllForms(this.context, this.db)
     } catch (error) {
       if (active() && error instanceof Unauthorized) this.expire()
     } finally {
@@ -612,7 +621,10 @@ export class Store {
     let delay = 4000
     try {
       await network.syncNotes(journal, () => {
-        if (active()) this.changed()
+        if (active()) {
+          this.changed()
+          scheduleWidgetRefresh(this.context, this.db)
+        }
       })
       if (!active()) return
       this.failures = 0

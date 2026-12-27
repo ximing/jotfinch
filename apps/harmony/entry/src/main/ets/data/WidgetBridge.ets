@@ -1,0 +1,149 @@
+import { common } from '@kit.AbilityKit'
+import { relationalStore } from '@kit.ArkData'
+import { BusinessError } from '@kit.BasicServicesKit'
+import { formBindingData, formInfo, formProvider } from '@kit.FormKit'
+import { createSchema } from './Journal'
+import { backfillIndex } from './LibraryIndex'
+import {
+  activeSpace, buildWidgetPayload, deleteForm, FormKind, FormRecord, listForms,
+  normalizeDimension, normalizeFormKind, readForm, saveForm
+} from './WidgetData'
+
+const ERR_FORM_NOT_EXIST = 16501001
+let widgetDb: Promise<relationalStore.RdbStore> | undefined
+let refreshTimer: number = -1
+
+export async function openWidgetDb(context: common.Context): Promise<relationalStore.RdbStore> {
+  if (!widgetDb) {
+    const config: relationalStore.StoreConfig = {
+      name: 'jotfinch.db',
+      securityLevel: relationalStore.SecurityLevel.S3
+    }
+    widgetDb = relationalStore.getRdbStore(context, config).then(async (db: relationalStore.RdbStore) => {
+      createSchema(db)
+      await backfillIndex(db)
+      return db
+    }).catch((error: Error) => {
+      widgetDb = undefined
+      throw error
+    })
+  }
+  return widgetDb
+}
+
+function isMissingFormError(error: Object): boolean {
+  return (error as BusinessError)?.code === ERR_FORM_NOT_EXIST
+}
+
+async function pushPayload(db: relationalStore.RdbStore, record: FormRecord): Promise<void> {
+  const payload = buildWidgetPayload(db, record)
+  const binding = formBindingData.createFormBindingData(payload)
+  try {
+    await formProvider.updateForm(record.formId, binding)
+  } catch (error) {
+    if (isMissingFormError(error as Object)) {
+      try {
+        deleteForm(db, record.formId)
+      } catch (_) { /* Ignore stale cleanup error. */ }
+    }
+  }
+}
+
+export async function refreshSingleForm(context: common.Context, formId: string,
+  fallbackKind?: FormKind, fallbackDimension?: number, existingDb?: relationalStore.RdbStore): Promise<void> {
+  if (!formId) return
+  try {
+    const db = existingDb ?? await openWidgetDb(context)
+    let record = readForm(db, formId)
+    if (!record) {
+      let kind = fallbackKind
+      let dimension = fallbackDimension
+      if (!kind || !dimension) {
+        try {
+          const info: formInfo.RunningFormInfo = await formProvider.getPublishedRunningFormInfoById(formId)
+          kind = normalizeFormKind(info.formName)
+          dimension = normalizeDimension(info.dimension, kind)
+        } catch (_) { /* Fall back to default notes card if host info is unavailable. */ }
+      }
+      const resolvedKind: FormKind = kind ?? 'notes'
+      record = {
+        formId: formId,
+        kind: resolvedKind,
+        dimension: normalizeDimension(dimension, resolvedKind),
+        space: activeSpace(db),
+        section: 'all',
+        folder: '',
+        noteId: '',
+        temporary: false
+      }
+      saveForm(db, record)
+    }
+    await pushPayload(db, record)
+  } catch (_) {
+    // Widget updates are best effort and must never disrupt app persistence.
+  }
+}
+
+async function syncPublishedForms(db: relationalStore.RdbStore): Promise<FormRecord[]> {
+  const saved = new Map<string, FormRecord>()
+  for (const item of listForms(db)) saved.set(item.formId, item)
+  try {
+    const published: formInfo.RunningFormInfo[] = await formProvider.getPublishedRunningFormInfos()
+    const space = activeSpace(db)
+    for (const info of published) {
+      if (!info.formId) continue
+      const existing = saved.get(info.formId)
+      const kind = normalizeFormKind(info.formName)
+      const dim = normalizeDimension(info.dimension, kind)
+      if (!existing) {
+        const created: FormRecord = {
+          formId: info.formId,
+          kind: kind,
+          dimension: dim,
+          space: space,
+          section: 'all',
+          folder: '',
+          noteId: '',
+          temporary: false
+        }
+        saveForm(db, created)
+        saved.set(info.formId, created)
+      } else if (existing.dimension !== dim || existing.temporary) {
+        existing.dimension = dim
+        existing.temporary = false
+        saveForm(db, existing)
+      }
+    }
+  } catch (_) {
+    // getPublishedRunningFormInfos may be unavailable on some previews or tests.
+  }
+  return Array.from(saved.values())
+}
+
+export async function refreshAllForms(context: common.Context,
+  existingDb?: relationalStore.RdbStore): Promise<void> {
+  try {
+    const db = existingDb ?? await openWidgetDb(context)
+    const records = await syncPublishedForms(db)
+    if (!records.length) return
+    await Promise.all(records.map((record: FormRecord) => pushPayload(db, record)))
+  } catch (_) {
+    // Widget updates are best effort and must never disrupt app persistence.
+  }
+}
+
+export function scheduleWidgetRefresh(context: common.Context, existingDb?: relationalStore.RdbStore): void {
+  if (refreshTimer !== -1) clearTimeout(refreshTimer)
+  refreshTimer = setTimeout(() => {
+    refreshTimer = -1
+    refreshAllForms(context, existingDb).catch(() => {})
+  }, 180)
+}
+
+export function flushWidgetRefresh(context: common.Context, existingDb?: relationalStore.RdbStore): void {
+  if (refreshTimer !== -1) {
+    clearTimeout(refreshTimer)
+    refreshTimer = -1
+  }
+  refreshAllForms(context, existingDb).catch(() => {})
+}

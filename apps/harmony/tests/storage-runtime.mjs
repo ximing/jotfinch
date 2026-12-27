@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs'
 
 // Run the actual queue/history logic and SQL with small adapters for the
 // device's UUID generator, digest, and RDB result cursor.
-const modules = ['Model', 'Workspace', 'Sql', 'LibraryIndex', 'Journal', 'Credentials', 'Network', 'SyncWork', 'Store']
+const modules = ['Model', 'Workspace', 'Sql', 'LibraryIndex', 'Journal', 'Credentials', 'Network',
+  'WidgetData', 'WidgetBridge', 'SyncWork', 'Store']
 const source = [...modules.map(name => 'data/' + name), 'editor/Editing', 'editor/Transfer'].map(name =>
   readFileSync(new URL('../entry/src/main/ets/' + name + '.ets', import.meta.url), 'utf8')
     .replace(/^import [^']+from '[^']+'$/gm, '')
@@ -13,9 +14,19 @@ const adapter = `
 import { randomUUID, createHash, randomBytes } from 'node:crypto'
 let asset, http, fs, relationalStore, networks, workScheduler, backgroundTaskManager
 let image, systemShare, picker, photoAccessHelper, pasteboard, fileUri, zlib
+let formProvider = {
+  updateForm: async () => {},
+  getPublishedRunningFormInfos: async () => [],
+  getPublishedRunningFormInfoById: async () => { throw new Error('missing') }
+}
+let formBindingData = {
+  createFormBindingData: data => ({ data })
+}
 export function installNativeAdapters(adapters) {
   ;({ asset, http, fs, relationalStore, networks, workScheduler, backgroundTaskManager,
     image, systemShare, picker, photoAccessHelper, pasteboard, fileUri, zlib } = adapters)
+  if (adapters.formProvider) formProvider = adapters.formProvider
+  if (adapters.formBindingData) formBindingData = adapters.formBindingData
 }
 const canIUse = () => true
 const util = {

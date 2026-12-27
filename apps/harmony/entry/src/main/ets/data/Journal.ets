@@ -14,6 +14,8 @@ export function createSchema(db: relationalStore.RdbStore): void {
   execute(db, 'CREATE TABLE IF NOT EXISTS conflicts(space TEXT,id TEXT,copy TEXT,PRIMARY KEY(space,copy))')
   execute(db, 'CREATE TABLE IF NOT EXISTS folders(space TEXT,name TEXT,PRIMARY KEY(space,name))')
   execute(db, 'CREATE TABLE IF NOT EXISTS media(space TEXT,id TEXT,mime TEXT,active INTEGER,PRIMARY KEY(space,id))')
+  execute(db, 'CREATE TABLE IF NOT EXISTS forms(formId TEXT PRIMARY KEY,kind TEXT,dimension INTEGER,' +
+    'space TEXT,section TEXT,folder TEXT,noteId TEXT,temporary INTEGER)')
   createIndex(db)
 }
 
@@ -57,6 +59,7 @@ export class Journal {
         new Journal(this.db, space).set('workspace', '')
       }
       this.set('account', account)
+      this.set('space', space)
       this.set('server', server)
       this.set('switch', account ? '0' : '1')
       if (account) new Journal(this.db, space).set('paused', '0')

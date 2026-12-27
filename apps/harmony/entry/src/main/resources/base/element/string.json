@@ -1,0 +1,16 @@
+{
+  "string": [
+    { "name": "form_ability_label", "value": "Jotfinch 桌面卡片" },
+    { "name": "form_ability_desc", "value": "在桌面查看备忘、勾选待办与快速记录" },
+    { "name": "form_edit_label", "value": "编辑桌面卡片" },
+    { "name": "form_edit_desc", "value": "选择卡片显示的备忘分类或固定单篇便签" },
+    { "name": "widget_notes_name", "value": "备忘" },
+    { "name": "widget_notes_desc", "value": "展示最近备忘与置顶列表，支持一键新建与编辑分类" },
+    { "name": "widget_tasks_name", "value": "待办" },
+    { "name": "widget_tasks_desc", "value": "在桌面直接勾选清单待办，实时同步回原文" },
+    { "name": "widget_note_name", "value": "单篇便签" },
+    { "name": "widget_note_desc", "value": "将一篇重要备忘或清单固定在桌面随时查看" },
+    { "name": "widget_quick_name", "value": "速记" },
+    { "name": "widget_quick_desc", "value": "一键新建备忘或待办的轻巧桌面入口" }
+  ]
+}

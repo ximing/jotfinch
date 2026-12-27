@@ -1,7 +1,9 @@
-import { common } from '@kit.AbilityKit'
+import { common, Want } from '@kit.AbilityKit'
 import { LengthMetrics, window } from '@kit.ArkUI'
+import { formInfo, formProvider } from '@kit.FormKit'
 import { Block, makeBlock, makeNote, Note, Version } from '../data/Model'
 import { Store, storeFor } from '../data/Store'
+import { CardRoute, parseCardRoute } from '../data/WidgetData'
 import { Workspace } from '../data/Workspace'
 import { sharePrivacy } from '../entryability/SharePrivacy'
 import { EditorSession, NoteEditor } from '../editor/NoteEditor'
@@ -34,6 +36,7 @@ struct Index {
   @StorageProp('systemDark') @Watch('appearance') private systemDark: boolean = false
   @StorageLink('jotfinchTheme') @Watch('appearance') private theme: string = 'system'
   @StorageLink('incoming') @Watch('handleShare') private incoming: string = ''
+  @StorageLink('cardRoute') @Watch('handleCardRoute') private cardRoute: string = ''
   @StorageLink('entryNotice') @Watch('notifyEntry') private entryNotice: string = ''
 
   private context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext
@@ -131,6 +134,7 @@ struct Index {
     this.store.changed = () => this.changed()
     this.opened = true
     this.handleShare()
+    this.handleCardRoute()
     this.notifyEntry()
   }
 
@@ -227,6 +231,61 @@ struct Index {
       const text = this.entryNotice
       this.entryNotice = ''
       this.toast(text)
+    }
+  }
+
+  private handleCardRoute(): void {
+    if (!this.opened || !this.cardRoute) return
+    const raw = this.cardRoute
+    this.cardRoute = ''
+    const route: CardRoute | undefined = parseCardRoute(raw)
+    if (!route || !this.canLeave()) return
+    this.dismiss()
+    this.setDrawer(false, false)
+    this.endSelection()
+    const sameSpace = !route.space || route.space === this.space
+    const section = sameSpace ? route.section : 'all'
+    const folder = sameSpace && section === 'folder' &&
+      this.totals.folders.some((item: FolderItem) => item.name === route.folder) ? route.folder : ''
+    const resolvedSection = section === 'folder' && !folder && route.folder ? 'all' : section
+    if (route.action === 'openNote' && sameSpace && route.noteId) {
+      const note = this.fresh(route.noteId)
+      if (note && !note.deleted) {
+        this.browse(resolvedSection, folder, route.tasks)
+        this.openNote(note, route.targetBlock)
+        return
+      }
+      this.toast('原备忘已移出')
+    }
+    this.browse(resolvedSection, folder, route.action === 'newTask' ? true : route.tasks)
+    if (route.action === 'newNote') {
+      const note = makeNote(folder)
+      note.pinned = resolvedSection === 'pinned'
+      this.openNote(note)
+      this.firstEdit = false
+    } else if (route.action === 'newTask') {
+      this.show('task')
+    } else if (!this.layout.split) {
+      this.active = undefined
+    }
+  }
+
+  private openWidgetGallery(): void {
+    this.dismiss()
+    try {
+      const bundle = this.context.abilityInfo.bundleName
+      const want: Want = {
+        bundleName: bundle,
+        abilityName: 'FormAbility',
+        parameters: {
+          'ohos.extra.param.key.module_name': 'entry',
+          'ohos.extra.param.key.form_name': 'notes',
+          'ohos.extra.param.key.form_dimension': formInfo.FormDimension.Dimension_2_4
+        }
+      }
+      formProvider.openFormManager(want)
+    } catch (_) {
+      this.toast('长按或上滑桌面 Jotfinch 图标即可添加桌面卡片')
     }
   }
 
@@ -1118,6 +1177,7 @@ struct Index {
   @Builder
   more() {
     this.action(this.space === 'local' ? '统一登录' : '账号与同步', () => this.show('settings'))
+    this.action('桌面卡片', () => this.openWidgetGallery())
     this.action('外观主题', () => this.show('theme'))
     this.action('新建文件夹', () => this.show('folder'))
     this.action('搜索', () => {

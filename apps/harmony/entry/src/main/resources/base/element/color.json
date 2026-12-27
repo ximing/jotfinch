@@ -1,1 +1,23 @@
-{"color":[{"name":"window","value":"#F3F4F6"}]}
+{
+  "color": [
+    { "name": "window", "value": "#F3F4F6" },
+    { "name": "card_bg", "value": "#FFFFFF" },
+    { "name": "card_header_start", "value": "#FFE48F" },
+    { "name": "card_header_end", "value": "#FFD14D" },
+    { "name": "card_header_ink", "value": "#3E2C00" },
+    { "name": "card_header_pill", "value": "#1A3E2C00" },
+    { "name": "card_btn_bg", "value": "#FFFFFF" },
+    { "name": "card_btn_ink", "value": "#3E2C00" },
+    { "name": "card_text", "value": "#191B20" },
+    { "name": "card_muted", "value": "#666A73" },
+    { "name": "card_accent", "value": "#926600" },
+    { "name": "card_accent_bg", "value": "#E8B807" },
+    { "name": "card_soft", "value": "#FFF3C7" },
+    { "name": "card_line", "value": "#ECEEF2" },
+    { "name": "card_check_ring", "value": "#A9ADB6" },
+    { "name": "card_quick_note_bg", "value": "#FFDD73" },
+    { "name": "card_quick_note_ink", "value": "#3E2C00" },
+    { "name": "card_quick_task_bg", "value": "#FFF3C7" },
+    { "name": "card_quick_task_ink", "value": "#7A5500" }
+  ]
+}

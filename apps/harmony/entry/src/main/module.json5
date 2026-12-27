@@ -42,6 +42,24 @@
       "srcEntry": "./ets/entryability/SyncAbility.ets",
       "type": "workScheduler",
       "exported": false
+    }, {
+      "name": "FormAbility",
+      "srcEntry": "./ets/entryability/FormAbility.ets",
+      "label": "$string:form_ability_label",
+      "description": "$string:form_ability_desc",
+      "type": "form",
+      "exported": true,
+      "metadata": [{
+        "name": "ohos.extension.form",
+        "resource": "$profile:form_config"
+      }]
+    }, {
+      "name": "FormEditAbility",
+      "srcEntry": "./ets/entryability/FormEditAbility.ets",
+      "label": "$string:form_edit_label",
+      "description": "$string:form_edit_desc",
+      "type": "formEdit",
+      "exported": true
     }],
     "requestPermissions": [
       { "name":"ohos.permission.INTERNET" },
