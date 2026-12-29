@@ -14,6 +14,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url)
   if (event.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/'))
     return
+  // Standalone documents must not be replaced by the editor shell.
+  if (url.pathname === '/harmony-privacy.html') return
   const key = event.request.mode === 'navigate' ? '/index.html' : url.pathname
   if (assets.includes(key))
     event.respondWith(

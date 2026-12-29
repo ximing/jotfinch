@@ -3,8 +3,8 @@ export type ResolvedTheme = 'light' | 'dark'
 
 export const THEME_KEY = 'jotfinch.theme'
 export const THEME_COLORS: Record<ResolvedTheme, string> = {
-  light: '#f4f5f6',
-  dark: '#191a1b',
+  light: '#f0f1f3',
+  dark: '#141517',
 }
 export const THEME_ORDER: readonly ThemeMode[] = ['system', 'light', 'dark']
 export const THEME_LABELS: Record<ThemeMode, string> = {
@@ -66,6 +66,7 @@ export function applyTheme(
 ): ResolvedTheme {
   const resolved = resolveTheme(mode, prefersDark)
   if (doc) {
+    doc.documentElement.dataset.tone = resolved
     if (mode === 'system') delete doc.documentElement.dataset.theme
     else doc.documentElement.dataset.theme = mode
     doc.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLORS[resolved])
@@ -77,7 +78,12 @@ export function initTheme(
   doc: ThemeDocument | undefined = typeof document !== 'undefined' ? document : undefined,
   win: ThemeWindow | undefined = typeof window !== 'undefined' ? window : undefined,
 ) {
-  const storage = win?.localStorage ?? defaultStorage()
+  let storage: StorageReader | undefined
+  try {
+    storage = win?.localStorage ?? defaultStorage()
+  } catch {
+    // Browsers may block storage in a restricted context. Still follow the OS.
+  }
   const media = win?.matchMedia?.('(prefers-color-scheme: dark)')
   const prefersDark = () => media?.matches ?? false
   applyTheme(readTheme(storage), doc, prefersDark())

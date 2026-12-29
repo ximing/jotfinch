@@ -31,22 +31,23 @@ enum Ink {
                            blue: CGFloat(rgb & 255) / 255, alpha: 1)
         }
     }
-    static let pill = color(0xFDFDFE, 0x2E3036)
-    static let card = color(0xFFFFFF, 0x27292F)
-    static let track = color(0xE9EAEE, 0x414248)
-    static let line = color(0xE3E5EA, 0x34353B)
+    static let pill = color(0xF8F9FB, 0x26272B)
+    static let card = color(0xFFFFFF, 0x232428)
+    static let track = color(0xE8EAEE, 0x38393F)
+    static let line = color(0xDFE1E6, 0x37393E)
     static func folder(_ name: String) -> NSColor {
         let rgb = Folder.colorCode(for:name)
         return color(rgb,rgb)
     }
-    static let paper = color(0xFFFFFF, 0x222326)
-    static let pane = color(0xF2F3F5, 0x191A1E)
-    static let sidebar = color(0xF2F3F5, 0x202125)
-    static let select = color(0xF5EECF, 0x564823)
-    static let honey = color(0xA56D00, 0xFFCE49)
-    static let check = color(0xE8B807, 0xF0C421)
-    static let text = color(0x202226, 0xF3F4F6)
-    static let muted = color(0x686B72, 0xB1B3BA)
+    static let paper = color(0xFFFFFF, 0x191A1D)
+    static let pane = color(0xF0F1F3, 0x141517)
+    static let sidebar = color(0xF0F1F3, 0x141517)
+    static let select = color(0xFFF2C4, 0x443819)
+    static let highlight = color(0xFFE484, 0x685515)
+    static let honey = color(0x926600, 0xFFCF3C)
+    static let check = color(0xE8B807, 0xFFCF3C)
+    static let text = color(0x191B20, 0xF5F5F6)
+    static let muted = color(0x60636A, 0xB6B8BF)
 }
 
 class Paper: NSView {

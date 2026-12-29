@@ -2,7 +2,8 @@ import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 const assets = readdirSync('dist/assets').map((name) => '/assets/' + name)
-const files = ['/index.html', '/finch.svg', '/finch-192.png', '/finch-512.png', '/site.webmanifest', ...assets]
+const manifest = JSON.parse(readFileSync('dist/site.webmanifest', 'utf8'))
+const files = ['/index.html', '/favicon.ico', '/site.webmanifest', ...manifest.icons.map(({ src }) => src), ...assets]
 const hash = createHash('sha256')
 let size = 0
 for (const file of files) {

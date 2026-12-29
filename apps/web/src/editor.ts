@@ -128,6 +128,7 @@ function lineView(node: PNode, view: EditorView, getPos: () => number | undefine
   dom.append(marker, copy)
   function refresh(n: PNode) {
     if (n.type !== node.type) return false
+    dom.dataset.block = n.attrs.id
     dom.dataset.kind = n.attrs.kind
     dom.dataset.checked = String(n.attrs.checked)
     if (n.attrs.kind === 'check') {
@@ -386,6 +387,27 @@ export class Editor {
       dispatch(tr)
     } else this.format(name as Kind)
     this.focus()
+  }
+  // For the open note keep list changes in the same undo history as typing.
+  setTask(id: string, checked: boolean) {
+    if (!this.view.editable || this.view.composing) return
+    const { state, dispatch } = this.view
+    let pos = -1
+    state.doc.forEach((node, offset) => {
+      if (node.attrs.kind === 'check' && node.attrs.id === id) pos = offset
+    })
+    if (pos < 0) return
+    const attrs = state.doc.nodeAt(pos)!.attrs
+    if (attrs.checked !== checked) dispatch(state.tr.setNodeMarkup(pos, undefined, { ...attrs, checked }))
+  }
+  revealTask(id: string) {
+    const rows = this.view.dom.querySelectorAll<HTMLElement>('[data-kind="check"]')
+    for (const row of rows) {
+      if (row.dataset.block !== id) continue
+      row.scrollIntoView({ block: 'center', inline: 'nearest' })
+      row.querySelector<HTMLElement>('.marker')?.focus({ preventScroll: true })
+      break
+    }
   }
   private search = ''
   highlight(query: string, reveal = false) {

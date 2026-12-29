@@ -236,7 +236,7 @@ final class NoteRow: NSTableCellView {
                 let content = NSMutableAttributedString(attributedString:field.attributedStringValue)
                 let match = (content.string as NSString).range(of:query,options:[.caseInsensitive,.diacriticInsensitive])
                 if match.location != NSNotFound {
-                    content.addAttribute(.backgroundColor,value:Ink.check.withAlphaComponent(0.42),range:match)
+                    content.addAttribute(.backgroundColor,value:Ink.highlight,range:match)
                     content.addAttribute(.foregroundColor,value:Ink.text,range:match)
                     field.attributedStringValue = content
                 }

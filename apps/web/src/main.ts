@@ -9,6 +9,7 @@ import { exportNotes } from './markdown'
 import { enableDrop } from './drop'
 import { showHistory } from './versions'
 import { highlight, snippet } from './search'
+import { library, folderTint, pageSize, toggleTask, type Entry } from './library'
 import { Workspace } from './sync'
 import { type User, identify, leaveAccount, signIn, oidcEnabled, spaceKey } from './accounts'
 import {
@@ -63,6 +64,7 @@ const DATE = new Intl.DateTimeFormat('zh-CN', {
 })
 const TIME = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const SHORT = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric' })
+const collator = new Intl.Collator('zh-CN')
 let notice = 0
 function toast(s: string) {
   clearTimeout(notice)
@@ -103,127 +105,186 @@ let ws: Workspace,
   active: Note | undefined,
   drawn = '',
   scope = 'all',
-  renderTimer = 0
+  renderTimer = 0,
+  searchTimer = 0
 let user: User | undefined
 let closed = false
 const customFolders = new Set<string>()
 const pref = (key: string) => spaceKey(user, key)
-const all = () => [...ws.notes.values()].map((r) => r.note)
-const folders = () =>
-  [
-    ...new Set([
-      ...customFolders,
-      ...all()
-        .map((n) => n.folder)
-        .filter(Boolean),
-    ]),
-  ].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+function* all() {
+  for (const row of ws.notes.values()) yield row.note
+}
+let tasks = false
+let taskId = ''
+const snapshot = () => library(all(), customFolders, scope, search.value, tasks)
+const folders = () => [...snapshot().counts.keys()].filter(Boolean).sort(collator.compare)
 const folder = () => (scope.startsWith('f:') ? scope.slice(2) : '')
-const category = () => (scope === 'trash' ? '最近删除' : scope === 'all' ? '全部备忘录' : folder())
-function filtered() {
-  const term = search.value.trim().toLowerCase()
-  return all()
-    .filter(
-      (n) =>
-        n.deleted === (scope === 'trash') &&
-        (!folder() || n.folder === folder()) &&
-        (!term || lines(n).some((value) => value.toLowerCase().includes(term))),
-    )
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
+function category() {
+  if (scope === 'trash') return '最近删除'
+  if (scope === 'pinned') return '已置顶'
+  if (scope === 'all') return tasks ? '全部待办' : '全部备忘'
+  return folder() || '默认'
 }
 function nav(where: string, key: string, label: string, kind: string, count: number) {
   const btn = element('button')
-  btn.append(icon(kind), element('span', label), element('small', String(count)))
+  const glyph = icon(kind)
+  if (key.startsWith('f:')) {
+    btn.dataset.folder = key.slice(2)
+    glyph.style.color = folderTint(btn.dataset.folder)
+  } else if (key === 'all') btn.dataset.folder = ''
+  btn.append(glyph, element('span', label), element('small', String(count)))
   btn.classList.toggle('selected', scope === key)
-  if (key !== 'trash') btn.dataset.folder = key === 'all' ? '' : label
+  if (scope === key) btn.setAttribute('aria-current', 'page')
   btn.onclick = () => selectScope(key)
   $(where).append(btn)
 }
-function drawList() {
-  const notes = all(),
-    visible = filtered()
-  const query = search.value.trim()
+
+function openEntry(entry: Entry, show = true) {
+  const current = ws.notes.get(entry.note.id)?.note
+  if (current) openNote(current, show, entry.task?.id)
+}
+
+function card(entry: Entry, query: string, previews: WeakMap<Note, string[]>) {
+  const { note: n, task } = entry
+  const content = previews.get(n) ?? lines(n)
+  if (task) previews.set(n, content)
+  const first = content[0]
+  const title = entry.label || first || '无标题'
+  const secondary = task ? [first === title ? n.folder || '默认' : first] : content.slice(1, query ? undefined : 2)
+  const detail = snippet(secondary, query) || n.folder || '默认'
+  const b = element('button', '', 'row')
+  b.draggable = !n.deleted && !task
+  b.dataset.note = n.id
+  b.style.setProperty('--tint', folderTint(n.folder))
+  const chosen = multi ? selecting.has(n.id) : n.id === active?.id && (!task || task.id === taskId)
+  b.classList.toggle('selected', chosen)
   if (multi) {
-    const ids = new Set(visible.map((n) => n.id))
+    b.setAttribute('aria-pressed', String(chosen))
+    b.append(element('i', '', 'pick'))
+  } else if (chosen) b.setAttribute('aria-current', 'true')
+  const top = element('span', '', 'row-heading')
+  const name = element('strong')
+  highlight(name, snippet([title], query).slice(0, 160), query)
+  top.append(name)
+  if (n.pinned) top.append(icon('pin'))
+  const summary = element('span', '', 'summary')
+  const preview = element('span')
+  const rejected = ws.notes.get(n.id)?.rejected
+  if (rejected) {
+    preview.textContent = '仅存本机，修改内容后重试'
+    preview.className = 'blocked'
+  } else {
+    highlight(preview, detail.slice(0, 160), query)
+  }
+  const today = n.updatedAt >= new Date().setHours(0, 0, 0, 0)
+  summary.append(element('time', (today ? TIME : SHORT).format(n.updatedAt)))
+  if (!task && n.blocks.some(block => block.type === 'check')) summary.append(icon('check'))
+  summary.append(preview)
+  b.append(top, summary)
+  b.onclick = (event) => {
+    if (!n.deleted && !task && (multi || event.metaKey || event.ctrlKey)) {
+      multi = true
+      if (selecting.has(n.id)) selecting.delete(n.id)
+      else selecting.add(n.id)
+      drawList()
+      if (!event.detail) list.querySelector<HTMLElement>('[data-note="' + n.id + '"]')?.focus()
+    } else openEntry(entry)
+  }
+  if (!task) return b
+  const container = element('div', '', 'task-row')
+  const toggle = element('button', '', 'toggle-task')
+  toggle.dataset.task = JSON.stringify([n.id, task.id])
+  toggle.append(icon(task.checked ? 'check' : 'circle'))
+  toggle.setAttribute('role', 'checkbox')
+  toggle.setAttribute('aria-checked', String(task.checked))
+  toggle.setAttribute('aria-label', (task.checked ? '标为未完成 ' : '标为已完成 ') + title.slice(0, 100))
+  toggle.onclick = () => {
+    const current = ws.notes.get(n.id)?.note
+    if (!current || current.deleted) return
+    if (current.id === active?.id) {
+      editor.setTask(task.id, !task.checked)
+      return
+    }
+    const changed = toggleTask(current, task.id, !task.checked)
+    if (changed) ws.edit(changed, true)
+  }
+  container.append(toggle, b)
+  return container
+}
+
+let rowLimit = pageSize
+function resetList() {
+  rowLimit = pageSize
+  list.scrollTop = 0
+}
+function drawList() {
+  clearTimeout(renderTimer)
+  const { rows, counts, live, pinned, trash, remaining } = snapshot()
+  const query = search.value.trim()
+  const deleted = scope === 'trash'
+  if (multi) {
+    const ids = new Set(rows.map(({ note }) => note.id))
     for (const id of selecting) if (!ids.has(id)) selecting.delete(id)
   }
   $('section').textContent = category()
-  $('select').hidden = scope === 'trash' || (!multi && !visible.length)
+  $('count').textContent = tasks ? remaining + ' 项未完成' : rows.length + ' 条'
+  $('select').hidden = tasks || deleted || (!multi && !rows.length)
   $('select').textContent = multi ? '取消' : '选择'
+  $('select').title = multi ? '取消选择' : '选择多条备忘'
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-action="new"]')) {
+    button.hidden = deleted || multi
+    button.title = tasks ? '新建待办' : '新建备忘'
+    button.setAttribute('aria-label', button.title)
+  }
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.views button'))
+    button.setAttribute('aria-pressed', String((button.dataset.action === 'tasks') === tasks))
   $('batch').hidden = !multi
   $('selection-count').textContent = '已选 ' + selecting.size + ' 条'
   $<HTMLButtonElement>('move-selection').disabled = !selecting.size
   list.classList.toggle('selecting', multi)
-  list.dataset.disabled = String(scope === 'trash')
+  list.dataset.disabled = String(deleted)
   $('inbox').replaceChildren()
   $('folders').replaceChildren()
-  const alive = notes.filter((n) => !n.deleted)
-  nav('inbox', 'all', '全部备忘录', 'note', alive.length)
-  nav('inbox', 'trash', '最近删除', 'trash', notes.length - alive.length)
-  for (const name of folders())
-    nav('folders', 'f:' + name, name, 'folder', alive.filter((n) => n.folder === name).length)
-  const today = new Date().setHours(0, 0, 0, 0),
-    yesterday = today - 86400000
-  let group = ''
+  nav('inbox', 'all', '全部备忘', 'note', live)
+  nav('inbox', 'pinned', '已置顶', 'pin', pinned)
+  nav('inbox', 'trash', '最近删除', 'trash', trash)
+  for (const name of [...counts.keys()].sort(collator.compare))
+    nav('folders', 'f:' + name, name || '默认', 'folder', counts.get(name)!)
+
+  // Format only the visible batches. Keep select-all and search on the complete set.
+  const focusedTask = list.querySelector<HTMLElement>('.toggle-task:focus')?.dataset.task
+  const previews = new WeakMap<Note, string[]>()
   const fragment = document.createDocumentFragment()
-  for (const n of visible) {
-    const label = n.pinned
-      ? '置顶'
-      : n.updatedAt >= today
-        ? '今天'
-        : n.updatedAt >= yesterday
-          ? '昨天'
-          : n.updatedAt >= today - 6 * 86400000
-            ? '过去 7 天'
-            : '更早'
-    if (group !== label) {
-      const heading = element('h3', label)
-      if (label === '置顶') heading.prepend(icon('pin'))
-      fragment.append(heading)
-      group = label
-    }
-    const [title, ...body] = lines(n)
-    const b = element('button', '', 'row')
-    b.draggable = !n.deleted
-    b.dataset.note = n.id
-    b.classList.toggle('selected', multi ? selecting.has(n.id) : n.id === active?.id)
-    if (multi) {
-      b.setAttribute('aria-pressed', String(selecting.has(n.id)))
-      b.append(element('i', '', 'pick'))
-    }
-    const summary = element('span', '', 'summary')
-    const name = element('strong')
-    const detail = element('span')
-    highlight(name, snippet([title || '新备忘录'], query), query)
-    highlight(detail, snippet(body, query) || '无附加文本', query)
-    summary.append(element('time', (n.updatedAt >= today ? TIME : SHORT).format(n.updatedAt)), detail)
-    b.append(name, summary)
-    if (n.folder && scope === 'all') {
-      const path = element('span', n.folder, 'location')
-      path.prepend(icon('folder'))
-      b.append(path)
-    }
-    b.onclick = (e) => {
-      if (!n.deleted && (multi || e.metaKey || e.ctrlKey)) {
-        multi = true
-        if (selecting.has(n.id)) selecting.delete(n.id)
-        else selecting.add(n.id)
-        drawList()
-        if (e.detail === 0) list.querySelector<HTMLElement>('[data-note="' + n.id + '"]')?.focus()
-      } else openNote(ws.notes.get(n.id)?.note)
-    }
-    fragment.append(b)
+  const append = (start: number, into: DocumentFragment) => {
+    for (const entry of rows.slice(start, rowLimit)) into.append(card(entry, query, previews))
   }
-  if (!visible.length)
-    fragment.append(
-      element(
-        'div',
-        search.value ? '没有找到匹配的备忘录' : scope === 'trash' ? '没有最近删除的备忘录' : '还没有备忘录',
-        'no-notes',
-      ),
-    )
+  append(0, fragment)
+  if (!rows.length) {
+    const empty = element('div', '', 'no-notes')
+    const mark = element('img')
+    mark.src = '/finch.svg'
+    mark.alt = ''
+    const label = query ? '没有找到匹配的内容' : deleted ? '最近删除为空' : scope === 'pinned' ?
+      '尚无置顶备忘' : tasks ? '还没有待办' : '从一条备忘开始'
+    empty.append(mark, element('strong', label))
+    if (!deleted && scope !== 'pinned' && !query) empty.append(element('span', tasks ? '点下方 ＋ 添加一件事' : '点下方 ＋ 记下想法'))
+    fragment.append(empty)
+  }
   list.replaceChildren(fragment)
-  $('count').textContent = visible.length + ' 条备忘录'
+  if (focusedTask) {
+    const toggles = list.querySelectorAll<HTMLElement>('.toggle-task')
+    for (const toggle of toggles) {
+      if (toggle.dataset.task === focusedTask) toggle.focus({ preventScroll: true })
+    }
+  }
+  list.onscroll = () => {
+    if (rowLimit >= rows.length || list.scrollHeight - list.scrollTop - list.clientHeight > 360) return
+    const start = rowLimit
+    rowLimit += pageSize
+    const more = document.createDocumentFragment()
+    append(start, more)
+    list.append(more)
+  }
 }
 function showEditor() {
   const n = active
@@ -241,6 +302,7 @@ function showEditor() {
   }
   $('date').textContent = DATE.format(n.updatedAt)
   $('breadcrumb').textContent = n.folder
+  $('mobile-folder').textContent = n.deleted ? '最近删除' : n.folder || '默认'
   const pin = document.querySelector<HTMLButtonElement>('[data-action=pin]')!
   pin.classList.toggle('active', n.pinned)
   pin.title = n.pinned ? '取消置顶' : '置顶'
@@ -260,13 +322,15 @@ function refresh(changes?: string[]) {
     active = ws.notes.get(active.id)?.note
     showEditor()
   } else if (!active || (!ws.notes.has(active.id) && !editor.view.hasFocus())) {
-    const first = filtered()[0]
-    if (first) openNote(first, false)
+    const first = snapshot().rows[0]
+    if (first) openEntry(first, false)
   }
   clearTimeout(renderTimer)
   renderTimer = window.setTimeout(drawList, 45)
 }
-function openNote(n?: Note, show = true) {
+function openNote(n?: Note, show = true, target = '') {
+  clearTimeout(searchTimer)
+  taskId = target || (tasks ? n?.blocks.find(b => b.type === 'check')?.id ?? '' : '')
   formats.hidden = true
   menu()
   if (active && active.id !== n?.id) ws.leaveNote(active.id)
@@ -275,24 +339,38 @@ function openNote(n?: Note, show = true) {
   $('page').scrollTop = 0
   if (show && n) app.classList.add('editing')
   showEditor()
-  if (n) editor.highlight(search.value.trim(), show)
+  if (n) editor.highlight(search.value.trim(), show && !target)
+  if (target && show) editor.revealTask(target)
   drawList()
 }
-function selectScope(key: string) {
+function draft() {
+  const note = newNote(folder())
+  note.pinned = scope === 'pinned'
+  if (tasks) note.blocks = [line('check')]
+  return note
+}
+function firstInScope() {
+  const first = snapshot().rows[0]
+  if (first) openEntry(first, false)
+  else openNote(scope === 'trash' ? undefined : draft(), false)
+}
+function selectScope(key: string, showTasks = tasks) {
+  tasks = showTasks && key !== 'trash'
+  localStorage.setItem(pref('tasks'), String(tasks))
   selection(false)
   app.classList.remove('drawer', 'editing')
   search.value = ''
   scope = key
   localStorage.setItem(pref('scope'), scope)
-  list.scrollTop = 0
-  openNote(filtered()[0] ?? (scope === 'trash' ? undefined : newNote(folder())), false)
+  resetList()
+  firstInScope()
 }
 function create() {
   selection(false)
   if (scope === 'trash') selectScope('all')
   search.value = ''
-  list.scrollTop = 0
-  openNote(newNote(folder()))
+  resetList()
+  openNote(draft())
   editor.focus()
 }
 function mutate(values: Partial<Note>) {
@@ -301,7 +379,7 @@ function mutate(values: Partial<Note>) {
 function changeDeletion(deleted: boolean) {
   mutate({ deleted })
   app.classList.remove('editing')
-  openNote(filtered()[0] ?? (scope === 'trash' ? undefined : newNote(folder())), false)
+  firstInScope()
 }
 async function insert(files: File[], event?: DragEvent) {
   if (!active || active.deleted || closed) return
@@ -327,6 +405,8 @@ async function imagesToNote(files: File[], target = folder()) {
     const note = newNote(target)
     note.blocks.push(...images.map((image) => ({ ...line('image'), attachmentId: image.id })), line())
     selection(false)
+    tasks = false
+    localStorage.setItem(pref('tasks'), 'false')
     scope = target ? 'f:' + target : 'all'
     localStorage.setItem(pref('scope'), scope)
     search.value = ''
@@ -382,15 +462,16 @@ async function moveNotes(ids: string[], name: string) {
   const count = await ws.move(ids, name)
   if (closed) return
   selection(false)
-  if (scope !== 'all' && folder() !== name && active && ids.includes(active.id)) selectScope(scope)
+  if (scope.startsWith('f:') && folder() !== name && active && ids.includes(active.id)) selectScope(scope)
   else drawList()
-  if (count) toast('已移动 ' + count + ' 条备忘录到“' + (name || '未分类') + '”')
+  if (count) toast('已移动 ' + count + ' 条备忘录到“' + (name || '默认') + '”')
 }
 
 async function transition(switching: boolean) {
   if (closed) return
   closed = true
   clearTimeout(renderTimer)
+  clearTimeout(searchTimer)
   closeDialogs()
   app.hidden = true
   search.value = ''
@@ -422,7 +503,7 @@ function accountDialog() {
     fields.append(element('p', '退出后，本机草稿会留在这个账号下。再次登录同一账号即可接着写。'))
   } else {
     fields.append(
-      element('p', '在 Mac、Android 和浏览器上同步备忘录。'),
+      element('p', '在鸿蒙、Mac、Android 和浏览器上同步备忘。'),
       element('p', '本机笔记单独保留，登录后不会自动上传。', 'privacy'),
     )
   }
@@ -513,7 +594,7 @@ function modal(mode: string) {
     choice = element('select')
     choice.setAttribute('aria-label', '目标文件夹')
     for (const name of ['', ...folders()]) {
-      const option = element('option', name || '未分类')
+      const option = element('option', name || '默认')
       option.value = name
       choice.append(option)
     }
@@ -545,7 +626,7 @@ function modal(mode: string) {
         }
       } else {
         if (active) active = { ...active, folder: name }
-        if (folder() && folder() !== name) selectScope(scope)
+        if (scope.startsWith('f:') && folder() !== name) selectScope(scope)
         else showEditor()
       }
     } else selectScope('f:' + name)
@@ -556,7 +637,7 @@ function modal(mode: string) {
   input.focus()
 }
 function sidebar() {
-  if (matchMedia('(max-width: 970px)').matches) app.classList.toggle('drawer')
+  if (matchMedia('(max-width: 1039px)').matches) app.classList.toggle('drawer')
   else {
     app.classList.toggle('collapsed')
     localStorage.setItem(pref('collapsed'), String(app.classList.contains('collapsed')))
@@ -567,6 +648,8 @@ function bindings() {
     sidebar,
     theme: () => setTheme(nextTheme(themeMode)),
     new: create,
+    notes: () => { if (tasks) selectScope(scope, false) },
+    tasks: () => { if (!tasks) selectScope(scope === 'trash' ? 'all' : scope, true) },
     addFolder: () => modal('folder'),
     settings: () => modal('settings'),
     close: () => dialog.close(),
@@ -576,7 +659,7 @@ function bindings() {
       drawList()
     },
     selectAll: () => {
-      const notes = filtered()
+      const notes = snapshot().rows.map(({ note }) => note)
       if (selecting.size === notes.length) selecting.clear()
       else for (const n of notes) selecting.add(n.id)
       drawList()
@@ -591,7 +674,14 @@ function bindings() {
       menu()
       void exportActive()
     },
-    pin: () => mutate({ pinned: !active?.pinned }),
+    pin: () => {
+      const leaving = scope === 'pinned' && active?.pinned && ws.notes.has(active.id)
+      mutate({ pinned: !active?.pinned })
+      if (leaving) {
+        app.classList.remove('editing')
+        firstInScope()
+      }
+    },
     remove: () => changeDeletion(true),
     restore: () => changeDeletion(false),
     format: () => (formats.hidden = !formats.hidden),
@@ -631,11 +721,17 @@ function bindings() {
     move: (ids, target) => void moveNotes(ids, target).catch(() => toast('移动失败，请检查本机存储。')),
   })
   search.oninput = () => {
-    drawList()
-    editor.highlight(search.value.trim())
+    resetList()
+    clearTimeout(searchTimer)
+    searchTimer = window.setTimeout(() => {
+      drawList()
+      editor.highlight(search.value.trim())
+    }, 100)
   }
   search.onkeydown = (e) => {
-    if (e.key === 'Enter' && filtered()[0]) openNote(filtered()[0])
+    if (e.key !== 'Enter' || e.isComposing) return
+    const first = snapshot().rows[0]
+    if (first) openEntry(first)
   }
   document.onkeydown = (e) => {
     if (closed || document.querySelector('dialog[open]') || e.isComposing) return
@@ -695,13 +791,12 @@ async function boot() {
   app.hidden = false
   scope = localStorage.getItem(pref('scope')) || 'all'
   app.classList.toggle('collapsed', localStorage.getItem(pref('collapsed')) === 'true')
-  const notes = filtered()
-  openNote(
-    notes.find((n) => n.id === localStorage.getItem(pref('note'))) ??
-      notes[0] ??
-      (scope === 'trash' ? undefined : newNote(folder())),
-    false,
-  )
+  tasks = scope !== 'trash' && localStorage.getItem(pref('tasks')) === 'true'
+  const rows = snapshot().rows
+  const saved = localStorage.getItem(pref('note'))
+  const entry = rows.find(({ note }) => note.id === saved) ?? rows[0]
+  if (entry) openEntry(entry, false)
+  else openNote(scope === 'trash' ? undefined : draft(), false)
   if (active && !active.deleted && !mobile() && !user) editor.focus()
   refresh()
   ws.start()

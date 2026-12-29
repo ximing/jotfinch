@@ -527,7 +527,7 @@ final class BodyView: NSTextView {
         let range = lines[index]
         let match = source.range(of:term,options:[.caseInsensitive,.diacriticInsensitive],range:range)
         if match.location != NSNotFound {
-            layoutManager?.addTemporaryAttribute(.backgroundColor,value:Ink.select,forCharacterRange:match)
+            layoutManager?.addTemporaryAttribute(.backgroundColor,value:Ink.highlight,forCharacterRange:match)
             setSelectedRange(NSRange(location:match.location,length:0))
             scrollRangeToVisible(match)
         } else if blocks[index].type == .image {

@@ -11,7 +11,7 @@ export function snippet(lines: string[], query: string) {
   for (const line of lines) {
     const hit = regex.exec(line)
     if (!hit) continue
-    const before = Array.from(line.slice(0, hit.index)).slice(-6).join('')
+    const before = Array.from(line.slice(Math.max(0, hit.index - 12), hit.index)).slice(-6).join('')
     const after = Array.from(line.slice(hit.index + hit[0].length, hit.index + hit[0].length + 80)).join('')
     return (hit.index > before.length ? '…' : '') + before + hit[0] + after
   }

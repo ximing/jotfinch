@@ -91,19 +91,19 @@ test('applyTheme updates data-theme attribute and meta theme-color', () => {
 
   assert.equal(applyTheme('dark', dom.doc, false), 'dark')
   assert.equal(dom.dataset.theme, 'dark')
-  assert.equal(dom.themeColor, '#191a1b')
+  assert.equal(dom.themeColor, '#141517')
 
   assert.equal(applyTheme('light', dom.doc, true), 'light')
   assert.equal(dom.dataset.theme, 'light')
-  assert.equal(dom.themeColor, '#f4f5f6')
+  assert.equal(dom.themeColor, '#f0f1f3')
 
   assert.equal(applyTheme('system', dom.doc, true), 'dark')
   assert.equal('theme' in dom.dataset, false)
-  assert.equal(dom.themeColor, '#191a1b')
+  assert.equal(dom.themeColor, '#141517')
 
   assert.equal(applyTheme('system', dom.doc, false), 'light')
   assert.equal('theme' in dom.dataset, false)
-  assert.equal(dom.themeColor, '#f4f5f6')
+  assert.equal(dom.themeColor, '#f0f1f3')
 })
 
 test('initTheme applies stored theme and tracks prefers-color-scheme changes in system mode', () => {
@@ -132,29 +132,30 @@ test('initTheme applies stored theme and tracks prefers-color-scheme changes in 
     matchMedia: () => media,
   })
   assert.equal('theme' in dom.dataset, false)
-  assert.equal(dom.themeColor, '#f4f5f6')
+  assert.equal(dom.themeColor, '#f0f1f3')
 
   // System switches to dark while in 'system' mode -> theme-color updates live
   emit(true)
   assert.equal('theme' in dom.dataset, false)
-  assert.equal(dom.themeColor, '#191a1b')
+  assert.equal(dom.themeColor, '#141517')
+  assert.equal(dom.dataset.tone, 'dark')
 
   // Explicit light mode ignores system preference changes
   saveTheme('light', storage)
   applyTheme('light', dom.doc, prefersDark)
   assert.equal(dom.dataset.theme, 'light')
-  assert.equal(dom.themeColor, '#f4f5f6')
+  assert.equal(dom.themeColor, '#f0f1f3')
   emit(false)
   emit(true)
   assert.equal(dom.dataset.theme, 'light')
-  assert.equal(dom.themeColor, '#f4f5f6')
+  assert.equal(dom.themeColor, '#f0f1f3')
 
   // Returning to system mode resumes live media-query updates
   saveTheme('system', storage)
   applyTheme('system', dom.doc, prefersDark)
-  assert.equal(dom.themeColor, '#191a1b')
+  assert.equal(dom.themeColor, '#141517')
   emit(false)
-  assert.equal(dom.themeColor, '#f4f5f6')
+  assert.equal(dom.themeColor, '#f0f1f3')
 
   dispose()
   assert.equal(listeners.size, 0)
