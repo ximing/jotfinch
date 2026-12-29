@@ -4,7 +4,7 @@ import {
   activeSpace, castFormNormal, deleteForm, FormRecord, normalizeDimension,
   normalizeFormKind, placeholderPayload, readForm, saveForm, toggleWidgetTask, updateFormSize
 } from '../data/WidgetData'
-import { openWidgetDb, refreshAllForms, refreshPreviewForm, refreshSingleForm } from '../data/WidgetBridge'
+import { openWidgetDb, externalWrite, refreshPreviewForm, refreshSingleForm } from '../data/WidgetBridge'
 
 function readParam(want: Want, key: string): Object | undefined {
   return want.parameters ? want.parameters[key] : undefined
@@ -76,10 +76,7 @@ export default class FormAbility extends FormExtensionAbility {
     openWidgetDb(this.context).then(async (db) => {
       const toggled = toggleWidgetTask(db, message)
       if (toggled) {
-        await refreshAllForms(this.context, db)
-        try {
-          db.emit('jotfinchChanged')
-        } catch (_) { /* Best-effort cross-process foreground refresh notification. */ }
+        await externalWrite(this.context, db)
       } else {
         await refreshSingleForm(this.context, formId, undefined, undefined, db)
       }

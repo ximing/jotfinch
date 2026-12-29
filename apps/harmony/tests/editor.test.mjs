@@ -444,3 +444,27 @@ test('runtime bundleName protects test builds from self-sandbox share and picker
   await assert.rejects(core.pickPhotos({ applicationInfo: { name: testBundle } }, store, true, () => true, () => {}), /无效/)
   assert.deepEqual(saved, [])
 })
+
+test('incremental offsets match rebuilding positions for inline edits and list prefixes', () => {
+  const blocks = ['text', 'check', 'ordered', 'bullet', 'text'].map(type => core.makeBlock(type, '文字'))
+  const pos = new core.Positions(blocks)
+  for (const [row, text] of [[1, '🎉文字'], [4, '末尾输入'], [0, '删'], [2, '']]) {
+    const run = blocks[row].runs[0]
+    pos.shift(row, text.length - run.text.length)
+    run.text = text
+    const fresh = new core.Positions(blocks)
+    assert.deepEqual(pos, fresh)
+    for (let i = 0; i <= pos.ends.at(-1); i++) {
+      const expected = pos.ends.findIndex(end => end >= i)
+      assert.equal(pos.at(i).row, expected)
+    }
+  }
+})
+
+test('image windows are bounded at the top, middle and end of long photo notes', () => {
+  const rows = Array.from({ length: 500 }, (_, i) => 3 * i)
+  assert.deepEqual(core.imageWindow(rows, 0, 12), rows.slice(0, 12))
+  assert.deepEqual(core.imageWindow(rows, 303, 12), rows.slice(99, 111))
+  assert.deepEqual(core.imageWindow(rows, 5000, 12), rows.slice(-12))
+  assert.deepEqual(core.imageWindow([1, 4], 100, 12), [1, 4])
+})

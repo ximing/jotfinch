@@ -6,9 +6,7 @@ import {
   IntentExecutionOutcome,
   routeForIntent
 } from '../data/IntentsBridge'
-import { openWidgetDb, refreshAllForms } from '../data/WidgetBridge'
-
-const DB_CHANGED_EVENT = 'jotfinchChanged'
+import { openWidgetDb, externalWrite } from '../data/WidgetBridge'
 
 function makeMessage(message: string): Record<string, Object> {
   const result: Record<string, Object> = {}
@@ -82,10 +80,7 @@ export default class InsightIntentExecutorImpl extends InsightIntentExecutor {
       const db = await openWidgetDb(ctx)
       const outcome: IntentExecutionOutcome = executeBackgroundIntent(db, name, param)
       if (outcome.code === 0) {
-        await refreshAllForms(ctx, db)
-        try {
-          db.emit(DB_CHANGED_EVENT)
-        } catch (_) { /* Best-effort foreground UI refresh signal. */ }
+        await externalWrite(ctx, db)
       }
       return {
         code: outcome.code,

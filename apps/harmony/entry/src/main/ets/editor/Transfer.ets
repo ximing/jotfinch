@@ -162,7 +162,7 @@ async function importPhotos(batch: ImageBatch, uris: string[], valid: () => bool
     const item = await photo(uri, bundleName)
     if (!valid()) throw new Error('已取消导入')
     const block = makeBlock('image')
-    block.attachmentId = batch.stage(item.bytes, item.mime)
+    block.attachmentId = await batch.stage(item.bytes, item.mime)
     pictures.push(block)
     progress(pictures.length)
   }

@@ -33,6 +33,8 @@
 - 和 Android 共用[富文本格式与同步协议](../../docs/protocol.md)。现有服务端只识别两种原生登录流程，鸿蒙复用移动端的 `client=android`。系统浏览器登录采用 PKCE S256，[回调](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/app-uri-config/) `jotfinch://auth/callback` 校验 state 与时效。会话和登录参数交给 Asset Store Kit。
 - [本地事务](entry/src/main/ets/data/Journal.ets)维护工作副本、同步基线、冻结请求、游标、历史和[列表索引](entry/src/main/ets/data/LibraryIndex.ets)。服务地址和用户 ID 共同确定空间。列表使用 [LazyForEach](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/ts-rendering-control-lazyforeach/) 每页读 48 条摘要，最多保留 5 页。首次升级分批补索引。勾选清单通过段落 ID 更新。
 - [同步](entry/src/main/ets/data/Store.ets)在每次编辑时先保存本机，通常停止输入 400 毫秒后尝试发送，连续输入最长合并 2 秒。前台使用 SSE 接收变更提示，断线回退到轮询，网络恢复会触发重试。重试沿用原操作 ID，回执不会覆盖后续输入。冲突无法合并时保留两份内容，当前编辑器跟随本机副本。图片单独传输，失败不阻塞正文。
+- 连续上传 8 篇后穿插增量拉取。单次上传遇到 5xx 可先处理后续笔记，两次失败后先拉取再重试。数据库恢复时按[检查点协议](../../docs/protocol.md)跨页核对，离线分歧保留副本。桌面卡片和小艺写入后独立尝试登记补传，后台调度仍由系统决定。
+- 编辑器按滚动位置保留附近最多 12 张缩略图，预览长边上限 768 像素，最多同时解码 2 张。未加载图片使用占位，导入和下载异步写文件。
 - 退到后台时尝试短时同步。登录且未暂停时注册有网络条件的[系统延迟任务](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/js-apis-resourceschedule-workscheduler)。待传内容最早 15 秒后可调度重试，失败时延长至最多 15 分钟，另有 30 分钟周期任务。实际执行时间由系统决定，回到前台也会重试。如果回调只携带任务 ID，会从系统已登记的同名任务中核对账号空间，并再次检查当前登录与暂停状态。无法确认归属时跳过本次任务。
 - [权限清单](entry/src/main/module.json5)仅声明联网、读取网络状态和隐私窗口。分享确认页使用[隐私窗口](https://developer.huawei.com/consumer/cn/doc/atomic-faqs/atomic-faq-0008/)，关闭后恢复原窗口状态。图片通过系统选择器或分享授权读取。分享声明的[图片数量](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/js-apis-bundlemanager-skill/)上限按单篇 20,000 个段落减去末尾空行计算。已有段落、文字和来源应用的限制会影响实际数量。
 

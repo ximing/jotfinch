@@ -2,7 +2,8 @@ import { common } from '@kit.AbilityKit'
 import { relationalStore } from '@kit.ArkData'
 import { BusinessError } from '@kit.BasicServicesKit'
 import { formBindingData, formInfo, formProvider } from '@kit.FormKit'
-import { createSchema } from './Journal'
+import { createSchema, Journal } from './Journal'
+import { enqueueExternalSync } from './SyncWork'
 import { backfillIndex } from './LibraryIndex'
 import { scan } from './Sql'
 import {
@@ -158,6 +159,23 @@ async function syncPublishedForms(db: relationalStore.RdbStore): Promise<FormRec
     // getPublishedRunningFormInfos may be unavailable on some previews or tests.
   }
   return Array.from(saved.values())
+}
+
+// UI and extension processes do not share a foreground Store. Register a
+// one-shot independently of IPC, and recheck the session after the OS await.
+export async function externalWrite(context: common.Context, db: relationalStore.RdbStore): Promise<void> {
+  try {
+    db.emit('jotfinchChanged')
+  } catch (_) { /* The UI can be absent. */ }
+  try {
+    const space = activeSpace(db)
+    if (space !== 'local') {
+      const journal = new Journal(db, space)
+      await enqueueExternalSync(space, context.applicationInfo?.name ?? '',
+        () => activeSpace(db) === space && journal.get('paused') !== '1' && journal.hasWork())
+    }
+  } catch (_) { /* The edit is committed. The next foreground sync can retry. */ }
+  await refreshAllForms(context, db)
 }
 
 export async function refreshAllForms(context: common.Context,

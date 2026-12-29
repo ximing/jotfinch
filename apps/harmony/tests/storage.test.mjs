@@ -313,3 +313,63 @@ test('share append uses the live body and aborts if the chosen target moved or w
   assert.equal(j.notes().length, 1)
   assert.equal(j.note(n.id).deleted, true)
 })
+
+test('a reset can resume after restart without discarding a dirty fork or recreating unseen notes too early', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'jotfinch-restore-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'local.db')
+  const db = openDb(file)
+  const a = new Journal(db, 'a')
+  const old = { ...draft('旧版'), rev: 1 }
+  const intact = { ...draft('保留基线'), rev: 1 }
+  const missing = { ...draft('仅旧库中存在'), rev: 4 }
+  a.pull({ ...page(6, old, intact, missing), checkpoint: uuid() })
+  const prior = a.position()
+  a.save({ ...old, blocks: [makeBlock('title', '本机编辑')] }, false)
+  a.freeze(old.id)
+  a.save({ ...intact, pinned: true }, false)
+  const payload = a.freeze(intact.id)
+  const remote = { ...old, blocks: [makeBlock('title', '恢复后的另一版')] }
+  a.pull({ ...page(1, remote), more: true, reset: true, checkpoint: uuid() }, prior)
+  assert.equal(a.recovering(), true)
+  assert.equal(a.dirty().includes(missing.id), false)
+  db.close()
+  const reopened = openDb(file)
+  t.after(() => reopened.close())
+  const b = new Journal(reopened, 'a')
+  assert.equal(b.recovering(), true)
+  b.pull({ ...page(7), checkpoint: uuid() }, prior)
+  assert.equal(b.cursor(), 1)
+  b.pull({ ...page(2, intact), checkpoint: uuid() }, b.position())
+  assert.equal(b.recovering(), false)
+  assert.deepEqual(b.note(old.id), remote)
+  const fork = b.takeConflicts().get(old.id)
+  assert.equal(b.note(fork).blocks[0].runs.at(-1).text, '本机编辑')
+  assert.equal(b.freeze(intact.id), payload)
+  assert.equal(JSON.parse(b.freeze(missing.id)).note.rev, 0)
+  assert.equal(b.pending(), 3)
+})
+
+test('replaying a lost receipt after a pull cannot hide a newer edit from a different device', t => {
+  const j = setup(t)
+  const local = j.save(draft(), false)
+  const payload = j.freeze(local.id)
+  const receipt = { ...local, rev: 1 }
+  const newer = { ...receipt, rev: 2, folder: '另一台设备' }
+  j.pull(page(2, newer))
+  assert.equal(j.freeze(local.id), payload)
+  j.ack(local.id, payload, receipt, false)
+  assert.deepEqual(j.note(local.id), newer)
+  assert.equal(j.pending(), 0)
+})
+
+test('a conflict marker cannot push a valid note over the four MiB limit', t => {
+  const j = setup(t)
+  const note = { ...draft('x'), updatedAt: Date.now() }
+  note.blocks[0].runs[0].text += 'x'.repeat(4 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(note)) - 1)
+  j.save(note, false)
+  const remote = { ...note, rev: 1, blocks: [makeBlock('title', '不同内容')] }
+  const fork = j.ack(note.id, j.freeze(note.id), remote, true)
+  assert.equal(j.note(fork).blocks[0].runs[0].text.length, note.blocks[0].runs[0].text.length)
+  assert.equal(j.pending(), 1)
+})

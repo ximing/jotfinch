@@ -131,6 +131,18 @@ export class SyncWork {
   }
 }
 
+// Extensions must not remove a job that a foreground login just replaced.
+export async function enqueueExternalSync(space: string, bundle: string, active: () => boolean): Promise<void> {
+  try {
+    if (!space || space === 'local' || !active()) return
+    const jobs = await workScheduler.obtainAllWorks()
+    if (!active() || jobs.some((work: workScheduler.WorkInfo) => isRetry(work.workId) &&
+      work.parameters?.['space'] === space)) return
+    const id = jobs.some((work: workScheduler.WorkInfo) => work.workId === RETRY) ? NEXT_RETRY : RETRY
+    if (!jobs.some((work: workScheduler.WorkInfo) => work.workId === id)) workScheduler.startWork(job(id, space, 0, bundle))
+  } catch (_) { /* A periodic task and the next foreground sync remain available. */ }
+}
+
 export class EditBurst {
   private first: number = -1
 

@@ -126,6 +126,8 @@ function merge(base: Note, left: Note, right: Note): Note {
   }
 }
 
+export const maxNoteBytes = 4 * 1024 * 1024
+
 export function resolve(op: Operation, current?: Note): Outcome {
   const { note: local, base } = op
   if (!current && local.rev !== 0) throw new ApiError(422, 'unknown_note')
@@ -139,5 +141,12 @@ export function resolve(op: Operation, current?: Note): Outcome {
       return { note: current, error: 'conflict' }
     }
   }
-  return { note: { ...value, rev: (current?.rev ?? 0) + 1, updatedAt: Date.now() } }
+  const saved = { ...value, rev: (current?.rev ?? 0) + 1, updatedAt: Date.now() }
+  // A valid pair of edits can combine into an oversized document. Leave
+  // that pair unmerged so the caller can preserve the second version.
+  if (Buffer.byteLength(JSON.stringify(saved)) > maxNoteBytes) {
+    if (current && value !== local) return { note: current, error: 'conflict' }
+    throw new ApiError(413, 'note_too_large')
+  }
+  return { note: saved }
 }

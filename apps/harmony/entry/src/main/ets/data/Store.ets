@@ -11,7 +11,7 @@ import { Journal, createSchema } from './Journal'
 import { backfillIndex, LibraryReader } from './LibraryIndex'
 import { readWorkspace, Workspace } from './Workspace'
 import { Block, Note, uuid, Version } from './Model'
-import { Network, Unauthorized, accountSpace, exchange, imagePath, writeImage } from './Network'
+import { Network, Unauthorized, accountSpace, exchange, imagePath, writeImageAsync } from './Network'
 import { flushWidgetRefresh, refreshAllForms, scheduleWidgetRefresh } from './WidgetBridge'
 
 let database: Promise<relationalStore.RdbStore> | undefined
@@ -129,13 +129,14 @@ export class ImageBatch {
     if (!this.current()) throw new Error('账号已变更，请重新选择')
   }
 
-  stage(data: ArrayBuffer, mime: string): string {
+  async stage(data: ArrayBuffer, mime: string): Promise<string> {
     this.verify()
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(mime)) throw new Error('图片格式不支持')
     const id = uuid()
     this.journal.stageImage(id, mime)
     this.ids.push(id)
-    writeImage(imagePath(this.dir, id), data)
+    await writeImageAsync(imagePath(this.dir, id), data)
+    this.verify()
     return id
   }
 

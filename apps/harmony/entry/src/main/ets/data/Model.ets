@@ -41,6 +41,8 @@ export interface Page {
   cursor: number
   notes: Note[]
   more: boolean
+  checkpoint?: string
+  reset?: boolean
 }
 
 export function uuid(): string {
@@ -63,7 +65,26 @@ export function makeNote(folder: string = ''): Note {
 }
 
 export function copyNote(note: Note): Note {
-  return JSON.parse(JSON.stringify(note)) as Note
+  // Keep the saved snapshot detached from a mutable editor without a
+  // full JSON round trip for every keystroke.
+  const blocks = note.blocks.map((item: Block): Block => {
+    const block: Block = {
+      id: item.id, type: item.type, checked: item.checked,
+      runs: item.runs.map((r: Run): Run => { return { text: r.text, size: r.size, bold: r.bold } })
+    }
+    if (item.attachmentId !== undefined) block.attachmentId = item.attachmentId
+    return block
+  })
+  return { id: note.id, rev: note.rev, updatedAt: note.updatedAt, folder: note.folder,
+    pinned: note.pinned, deleted: note.deleted, blocks: blocks }
+}
+
+// Only encode potentially large strings. JSON.stringify has already escaped
+// unpaired surrogates, so each remaining code unit uses at most three bytes.
+export function fitsNoteBudget(body: string): boolean {
+  const limit = 4 * 1024 * 1024
+  return body.length * 3 <= limit ||
+    (body.length <= limit && util.TextEncoder.create().encodeInto(body).byteLength <= limit)
 }
 
 export function isId(value: string): boolean {
@@ -83,8 +104,10 @@ export function validate(note: Note): void {
     !note.blocks.length || note.blocks.length > MAX_BLOCKS) {
     throw new Error('备忘格式错误或段落过多')
   }
+  if (note.folder.length > 1024 || note.folder.includes('\0')) throw new Error('文件夹名称过长或包含无效字符')
   const ids = new Set<string>()
   for (const block of note.blocks) {
+    if (Array.isArray(block.runs) && block.runs.length > MAX_RUNS) throw new Error('单段样式过多，请拆分段落')
     if (!isId(block.id) || ids.has(block.id) || !TYPES.includes(block.type) || typeof block.checked !== 'boolean' ||
       !Array.isArray(block.runs) || (block.type === 'image' && !block.attachmentId) ||
       (block.attachmentId !== undefined && !isId(block.attachmentId))) {
@@ -134,8 +157,10 @@ export function rebase(base: Note, local: Note, remote: Note): Note | undefined 
   if (sameContent(base, local)) {
     return remote
   }
-  const next = copyNote(local)
-  next.rev = remote.rev
+  const next: Note = {
+    id: local.id, rev: remote.rev, updatedAt: local.updatedAt, folder: local.folder,
+    deleted: local.deleted, pinned: local.pinned, blocks: local.blocks
+  }
   if (sameContent(base, remote)) {
     return next
   }
@@ -215,6 +240,9 @@ export function conflictCopy(note: Note, existing?: Note): Note {
       else text.runs.unshift({ text: '冲突副本 · ', size: 'm', bold: false })
     }
   }
+  // The conflict redirect and new ID still identify a copy when its
+  // original contents leave no space for the optional title.
+  if (!fitsNoteBudget(JSON.stringify(fork))) fork.blocks = copyNote(note).blocks
   return fork
 }
 

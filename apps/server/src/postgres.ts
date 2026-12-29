@@ -4,9 +4,9 @@ import pg from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { pgTable, uuid, bigint, jsonb, text, customType } from 'drizzle-orm/pg-core'
-import { asc, eq, gt, and, lte } from 'drizzle-orm'
+import { sql, eq, gt, and, lte } from 'drizzle-orm'
 import { ApiError, resolve, type Note } from './model.js'
-import { digest, encode, replay, pageSize, legacy, type Store } from './store.js'
+import { digest, encode, replay, pageSize, pageBytes, legacy, type Store } from './store.js'
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' })
 const accounts = pgTable('accounts', {
@@ -16,6 +16,11 @@ const accounts = pgTable('accounts', {
   email: text().notNull(),
   name: text().notNull(),
   cursor: bigint({ mode: 'number' }).notNull().default(0),
+})
+const marks = pgTable('sync_marks', {
+  owner: uuid().notNull(),
+  cursor: bigint({ mode: 'number' }).notNull(),
+  mark: uuid().notNull(),
 })
 const sessions = pgTable('sessions', {
   digest: text().primaryKey(),
@@ -37,7 +42,10 @@ const receipts = pgTable('receipts', {
 const userFields = { id: accounts.id, name: accounts.name, email: accounts.email }
 
 export async function postgres(url: string): Promise<Store> {
-  const pool = new pg.Pool({ connectionString: url, max: 5, connectionTimeoutMillis: 8000 })
+  const pool = new pg.Pool({
+    connectionString: url, max: 5, connectionTimeoutMillis: 8000,
+    statement_timeout: 12000, lock_timeout: 5000,
+  })
   pool.on('error', () => console.error('PostgreSQL pool connection error'))
   const db = drizzle(pool)
   try {
@@ -85,13 +93,28 @@ export async function postgres(url: string): Promise<Store> {
       return (await db.select({ cursor: accounts.cursor }).from(accounts).where(eq(accounts.id, owner)))[0]!
         .cursor
     },
+    async checkpoint(owner, cursor, issue = false) {
+      if (issue) await db.insert(marks).values({ owner, cursor, mark: randomUUID() }).onConflictDoNothing()
+      const [row] = await db.select({ mark: marks.mark }).from(marks)
+        .where(and(eq(marks.owner, owner), eq(marks.cursor, cursor)))
+      return row?.mark
+    },
     async page(since, owner = legacy.id) {
-      return db
-        .select({ note: notes.note, cursor: notes.cursor })
-        .from(notes)
-        .where(and(eq(notes.owner, owner), gt(notes.cursor, since)))
-        .orderBy(asc(notes.cursor))
-        .limit(pageSize + 1)
+      // PostgreSQL JSONB text includes spaces, so this is a conservative bound
+      // on the compact UTF-8 JSON. The windows operate only on scalar lengths.
+      const result = await db.execute<{ cursor: string; note: Note; more: boolean }>(sql`
+        WITH candidates AS (
+          SELECT cursor, octet_length(note::text) + 1 AS bytes FROM notes
+          WHERE owner=${owner} AND cursor>${since} ORDER BY cursor LIMIT ${pageSize + 1}
+        ), sized AS (
+          SELECT cursor, sum(bytes) OVER (ORDER BY cursor) AS total,
+            row_number() OVER (ORDER BY cursor) AS idx, count(*) OVER () AS available
+          FROM candidates
+        )
+        SELECT n.cursor,n.note,s.idx<s.available AS more
+        FROM sized s JOIN notes n ON n.owner=${owner} AND n.cursor=s.cursor
+        WHERE s.idx=1 OR (s.idx<=${pageSize} AND s.total<=${pageBytes}) ORDER BY s.cursor`)
+      return result.rows.map(({ cursor, note, more }) => ({ cursor: Number(cursor), note, more }))
     },
     async save(op, owner = legacy.id) {
       const hash = digest(op)
@@ -123,6 +146,14 @@ export async function postgres(url: string): Promise<Store> {
         await tx.insert(receipts).values({ owner, id: op.opId, digest: hash, body: encode(outcome) })
         return { outcome, changed }
       })
+    },
+    waiting: () => pool.waitingCount,
+    async volume() {
+      const result = await db.execute<{ notes: string; receipts: string; marks: string }>(sql`
+        SELECT pg_total_relation_size('notes') AS notes,
+          pg_total_relation_size('receipts') AS receipts, pg_total_relation_size('sync_marks') AS marks`)
+      const row = result.rows[0]!
+      return { notes: Number(row.notes), receipts: Number(row.receipts), checkpoints: Number(row.marks) }
     },
     async close() {
       await pool.end()

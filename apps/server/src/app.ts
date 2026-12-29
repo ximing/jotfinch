@@ -5,16 +5,18 @@ import Fastify from 'fastify'
 import fastifyStatic from '@fastify/static'
 import { z } from 'zod'
 import { setupAuth } from './auth.js'
-import { ApiError, integer, request } from './model.js'
+import { ApiError, id, integer, request, maxNoteBytes } from './model.js'
 import { attachments, bucket, type Storage } from './attachments.js'
 import { postgres } from './postgres.js'
-import { sqlite, pageSize, type Store } from './store.js'
+import { sqlite, type Store } from './store.js'
 import type { Config } from './config.js'
+import { observe } from './observe.js'
 
 export async function buildApp(cfg: Config, db?: Store, storage?: Storage) {
   const app = Fastify({ bodyLimit: 4 * 1024 * 1024, logger: false, requestTimeout: 60_000 })
   const store = db ?? (cfg.databaseUrl ? await postgres(cfg.databaseUrl) : sqlite(cfg.sqlite))
   const listeners = new Map<() => void, { hash: string; owner: string; emit: (cursor: number) => void }>()
+  observe(app, store, () => listeners.size)
   app.setErrorHandler((err, _, reply) => {
     if (err instanceof ApiError) return reply.code(err.status).send({ error: err.message })
     const status = err instanceof z.ZodError ? 400 : Number((err as { statusCode?: number }).statusCode)
@@ -26,18 +28,54 @@ export async function buildApp(cfg: Config, db?: Store, storage?: Storage) {
     for (const [close, listener] of listeners) if (listener.hash === hash) close()
   })
   app.get('/health', async () => ({ ok: true }))
+  app.get('/ready', async (_, reply) => {
+    try {
+      await store.cursor()
+      return { ok: true }
+    } catch {
+      return reply.code(503).send({ ok: false })
+    }
+  })
+
+  // Optional for old clients. The mark proves that the database still has
+  // the history used by this installation, even after a cursor was reused.
+  async function verified(owner: string, header: string | string[] | undefined, since?: number) {
+    if (header === undefined) return true
+    const [, position, mark] = typeof header === 'string' ? /^(\d+):([^:]*)$/.exec(header) ?? [] : []
+    if (!position) throw new ApiError(400, 'invalid_checkpoint')
+    const cursor = integer.parse(Number(position))
+    if (since !== undefined && since !== cursor) throw new ApiError(400, 'invalid_checkpoint')
+    if (!cursor) return !mark
+    return !!mark && id.parse(mark) === (await store.checkpoint(owner, cursor))
+  }
+
   app.get('/api/changes', async (req) => {
     const query = z.object({ since: z.string().regex(/^\d+$/).default('0') }).parse(req.query)
     const since = integer.parse(Number(query.since))
-    const rows = await store.page(since, req.user.id)
-    const batch = rows.slice(0, pageSize)
+    const header = req.headers['x-jotfinch-sync']
+    const owner = req.user.id
+    const reset = !(await verified(owner, header, since))
+    const start = reset ? 0 : since
+    const rows = await store.page(start, owner)
+    const cursor = rows.at(-1)?.cursor ?? start
+    let checkpoint = ''
+    if (header !== undefined && cursor) {
+      const issued = cursor === start ? String(header).split(':')[1] : await store.checkpoint(owner, cursor, true)
+      if (!issued) throw new ApiError(503, 'checkpoint_unavailable')
+      checkpoint = issued
+    }
     return {
-      cursor: batch.at(-1)?.cursor ?? since,
-      notes: batch.map((row) => row.note),
-      more: rows.length > batch.length,
+      cursor,
+      notes: rows.map((row) => row.note),
+      more: rows.at(-1)?.more ?? false,
+      ...(header === undefined ? {} : { checkpoint, reset }),
     }
   })
-  app.post('/api/notes', async (req, reply) => {
+  // Legacy clients send both full documents. Keep the individual note limit
+  // independent of transport overhead and the size of the common ancestor.
+  app.post('/api/notes', { bodyLimit: 2 * maxNoteBytes + 64 * 1024 }, async (req, reply) => {
+    if (!(await verified(req.user.id, req.headers['x-jotfinch-sync'])))
+      throw new ApiError(412, 'sync_reset')
     const { outcome, changed } = await store.save(request.parse(req.body), req.user.id)
     if (outcome.error) return reply.code(409).send(outcome)
     if (changed)

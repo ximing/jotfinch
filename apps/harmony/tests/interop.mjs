@@ -170,7 +170,7 @@ test('two profiles sync via Jotfinch API, retry a lost receipt, merge independen
   assert.equal(b.takeConflicts().size, 0)
 })
 
-test('staged images rollback in their original space, committed files survive cleanup and a partial write', t => {
+test('staged images rollback in their original space, committed files survive cleanup and a partial write', async t => {
   const dir = fs.mkdtempSync(join(tmpdir(), 'finch-images-'))
   const db = openDb()
   t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }) })
@@ -180,18 +180,18 @@ test('staged images rollback in their original space, committed files survive cl
     const j = new Journal(db, space)
     let valid = true
     const batch = new ImageBatch(j, dir, () => valid)
-    const id = batch.stage(png, 'image/png')
+    const id = await batch.stage(png, 'image/png')
     assert.equal(j.pending(), 0)
     assert.ok(fs.existsSync(join(dir, id)))
-    assert.throws(() => batch.stage(new ArrayBuffer(12), 'image/png'), /无效/)
+    await assert.rejects(batch.stage(new ArrayBuffer(12), 'image/png'), /无效/)
     valid = false
-    assert.throws(() => batch.stage(png, 'image/png'), /账号/)
+    await assert.rejects(batch.stage(png, 'image/png'), /账号/)
     batch.rollback()
     assert.ok(!fs.existsSync(join(dir, id)))
     assert.deepEqual(j.staged(), [])
     valid = true
     const keep = new ImageBatch(j, dir, () => true)
-    const original = keep.stage(png, 'image/png')
+    const original = await keep.stage(png, 'image/png')
     const image = { ...makeBlock('image'), attachmentId: original }
     j.save({ ...makeNote(), blocks: [image] }, false)
     assert.equal(j.pending(), space === 'local' ? 0 : 2)
@@ -199,7 +199,7 @@ test('staged images rollback in their original space, committed files survive cl
     keep.rollback()
     assert.deepEqual(fs.readFileSync(join(dir, original)), Buffer.from(png))
     const broken = new ImageBatch(j, dir, () => true)
-    const staged = broken.stage(png, 'image/png')
+    const staged = await broken.stage(png, 'image/png')
     db.executeSync("CREATE TRIGGER full BEFORE INSERT ON cards BEGIN SELECT RAISE(ABORT,'full'); END")
     assert.throws(() => j.save({ ...makeNote(), blocks: [{ ...image, attachmentId: staged }] }, false), /写入失败/)
     db.executeSync('DROP TRIGGER full')
@@ -211,11 +211,11 @@ test('staged images rollback in their original space, committed files survive cl
   const originals = fs.readdirSync(dir)
   assert.equal(originals.length, 2)
   transport(() => assert.fail('unexpected network'), {
-    writeSync: (fd, data) => fs.writeSync(fd, new Uint8Array(data, 0, data.byteLength - 1))
+    write: async (fd, data) => fs.writeSync(fd, new Uint8Array(data, 0, data.byteLength - 1))
   })
   const journal = new Journal(db, 'local')
   const batch = new ImageBatch(journal, dir, () => true)
-  assert.throws(() => batch.stage(png, 'image/png'), /写入不完整/)
+  await assert.rejects(batch.stage(png, 'image/png'), /写入不完整/)
   batch.rollback()
   assert.deepEqual(journal.staged(), [])
   assert.deepEqual(fs.readdirSync(dir), originals)
@@ -414,7 +414,6 @@ test('share two originals, read through a clipboard cache URI, save a copy and u
     close: async file => fs.closeSync(file.fd),
     stat: async key => typeof key === 'string' ? fs.statSync(key) : fs.fstatSync(key),
     read: async (fd, data) => fs.readSync(fd, new Uint8Array(data)),
-    write: async (fd, text) => fs.writeSync(fd, text),
     copyFile: async (path, out) => {
       if (typeof out === 'number') fs.writeFileSync(out, fs.readFileSync(path))
       else fs.copyFileSync(path, out)
@@ -501,4 +500,97 @@ test('at the server paragraph and run limits, a conflict never overflows or disc
   assert.equal(marked.blocks[0].runs.length, 10000)
   assert.equal(marked.blocks[0].runs[0].text, '冲突副本 · 页')
   assert.equal(styled.blocks[0].runs[0].text, '页')
+})
+
+function wire(t, key, app, calls = []) {
+  const db = openDb()
+  t.after(() => db.close())
+  const journal = new kit.Journal(db, kit.accountSpace(account))
+  const network = new kit.Network(account, key)
+  transport(async (href, opts) => {
+    const url = new URL(href)
+    const res = await app().inject({ method: opts.method, url: url.pathname + url.search,
+      headers: opts.header, payload: opts.extraData })
+    calls.push({ path: url.pathname, status: res.statusCode, size: res.rawPayload.length })
+    if (res.rawPayload.length > opts.maxLimit) throw Error('maxLimit')
+    return { responseCode: res.statusCode, result: res.body }
+  })
+  return { journal, sync: () => network.syncNotes(journal, () => {}) }
+}
+
+test('large notes stay editable and deletable without duplicating the baseline', async t => {
+  const { api, key } = await service(t)
+  const calls = []
+  const { journal, sync } = wire(t, key, () => api, calls)
+  const note = journal.save({ ...kit.makeNote(), blocks: [kit.makeBlock('text', '一'.repeat(750000))] }, false)
+  await sync()
+  const edit = journal.note(note.id)
+  edit.blocks[0].runs[0].text += '。'
+  journal.save(edit, false)
+  await sync()
+  assert.equal(journal.pending(), 0)
+  assert.equal(journal.note(note.id).rev, 2)
+  journal.save({ ...journal.note(note.id), deleted: true }, true)
+  await sync()
+  assert.equal(journal.pending(), 0)
+  const reader = wire(t, key, () => api)
+  await reader.sync()
+  assert.equal(reader.journal.note(note.id).deleted, true)
+  assert.equal(reader.journal.note(note.id).rev, 3)
+})
+
+test('large sync pages respect a byte budget, keep the last cursor and drain all notes', async t => {
+  const { api, key } = await service(t)
+  const calls = []
+  const { journal, sync } = wire(t, key, () => api, calls)
+  for (let i = 0; i < 14; i++) {
+    const n = { ...kit.makeNote(), blocks: [kit.makeBlock('text', '测试'.repeat(60000) + i)] }
+    const res = await api.inject({ method: 'POST', url: '/api/notes',
+      headers: { authorization: 'Bearer ' + key }, payload: { opId: randomUUID(), note: n } })
+    assert.equal(res.statusCode, 200)
+  }
+  await sync()
+  const pages = calls.filter(call => call.path === '/api/changes')
+  assert.ok(pages.length > 1)
+  assert.ok(pages.every(page => page.size <= 2 * 1024 * 1024))
+  assert.equal(journal.cursor(), 14)
+  assert.equal(journal.notes().length, 14)
+})
+
+test('a restored database can reuse and overtake the cursor without losing remote or offline work', async t => {
+  const { api, key } = await service(t)
+  const restored = await buildApp({ key, sqlite: ':memory:', origin })
+  t.after(() => restored.close())
+  let current = api
+  const { journal, sync } = wire(t, key, () => current)
+  const write = async (to, note) => {
+    const res = await to.inject({ method: 'POST', url: '/api/notes',
+      headers: { authorization: 'Bearer ' + key }, payload: { opId: randomUUID(), note } })
+    assert.equal(res.statusCode, 200)
+    return res.json().note
+  }
+  const shared = kit.makeNote()
+  const base = await write(restored, shared)
+  await write(api, shared)
+  const old = await write(api, kit.makeNote())
+  await write(api, kit.makeNote())
+  await sync()
+  assert.equal(journal.cursor(), 3)
+  const pending = journal.save({ ...kit.makeNote(), blocks: [kit.makeBlock('text', '保留我')] }, false)
+  journal.freeze(pending.id)
+  await write(restored, { ...base, folder: '恢复后' })
+  const reused = await write(restored, kit.makeNote())
+  await write(restored, kit.makeNote())
+  current = restored
+  await sync()
+  await sync()
+  assert.equal(journal.note(shared.id).folder, '恢复后')
+  assert.ok(journal.note(reused.id))
+  assert.ok(journal.note(old.id))
+  assert.equal(journal.note(pending.id).blocks[0].runs[0].text, '保留我')
+  assert.equal(journal.pending(), 0)
+  const reader = wire(t, key, () => current)
+  await reader.sync()
+  assert.ok(reader.journal.note(pending.id))
+  assert.ok(reader.journal.note(old.id))
 })

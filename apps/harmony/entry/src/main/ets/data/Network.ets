@@ -73,27 +73,6 @@ function matches(buffer: ArrayBuffer): boolean {
       String.fromCharCode(data[8], data[9], data[10], data[11]) === 'WEBP')
 }
 
-export function writeImage(path: string, image: ArrayBuffer): void {
-  if (!matches(image)) throw new Error('图片无效或超过 10 MiB')
-  const temp = path + '.' + uuid() + '.part'
-  try {
-    const file = fs.openSync(temp, fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE)
-    try {
-      if (fs.writeSync(file.fd, image) !== image.byteLength) throw new Error('原图写入不完整')
-      fs.fsyncSync(file.fd)
-    } finally {
-      fs.closeSync(file)
-    }
-    fs.renameSync(temp, path)
-  } catch (error) {
-    try {
-      if (fs.accessSync(temp)) fs.unlinkSync(temp)
-    } catch (_) { /* A failed temporary file is never used as an original. */ }
-    if ((error as BusinessError).code !== undefined) throw new Error('原图保存失败，请检查存储空间')
-    throw new Error((error as Error).message || '原图保存失败')
-  }
-}
-
 export async function writeImageAsync(path: string, image: ArrayBuffer): Promise<void> {
   if (!matches(image)) throw new Error('图片无效或超过 10 MiB')
   const temp = path + '.' + uuid() + '.part'
@@ -243,13 +222,17 @@ export class Network {
     }
   }
 
-  private async api(path: string, body: string = ''): Promise<http.HttpResponse> {
+  private async api(path: string, body: string = '', position: string = ''): Promise<http.HttpResponse> {
     if (this.aborted || !this.active()) throw new Error('同步已停止')
     const opts = options(body ? http.RequestMethod.POST : http.RequestMethod.GET, this.token, this.account.id)
+    if (position) {
+      const headers = opts.header as Record<string, string>
+      headers['X-Jotfinch-Sync'] = position
+    }
     if (body) opts.extraData = body
     const response = await this.send(this.account.server + '/api/' + path, opts)
     if (this.aborted || !this.active()) throw new Error('同步已停止')
-    if (path !== 'notes' || ![400, 409, 413, 422].includes(response.responseCode)) {
+    if (path !== 'notes' || (response.responseCode < 500 && ![400, 409, 412, 413, 422].includes(response.responseCode))) {
       success(response.responseCode)
     }
     return response
@@ -345,25 +328,47 @@ export class Network {
   async syncNotes(journal: Journal, updated: () => void, verifyOwner: boolean = true): Promise<void> {
     if (journal.space !== accountSpace(this.account)) throw new Error('账号不匹配')
     if (verifyOwner) await this.checkOwner()
-    for (const id of journal.dirty()) {
+    if (journal.recovering()) await this.pull(journal, updated)
+    const dirty = journal.dirty()
+    let failures = 0
+    let sent = 0
+    for (const id of dirty) {
       if (this.aborted || !this.active()) return
+      if (journal.recovering()) break
+      const position = journal.position()
       const payload = journal.freeze(id)
       if (!payload) continue
-      const reply = await this.api('notes', payload)
-      if ([400, 413, 422].includes(reply.responseCode)) {
+      const reply = await this.api('notes', payload, position)
+      if (reply.responseCode === 412) break
+      if (reply.responseCode >= 500) {
+        // Keep the frozen request, but allow unrelated writes and a pull.
+        if (++failures >= 2) break
+      } else if ([400, 413, 422].includes(reply.responseCode)) {
         journal.reject(id, payload)
       } else {
         const receipt = JSON.parse(reply.result as string) as Receipt
         if (journal.ack(id, payload, receipt.note, reply.responseCode === 409)) updated()
       }
+      if (++sent === 8 && id !== dirty[dirty.length - 1]) {
+        await this.pull(journal, updated)
+        sent = 0
+      }
     }
-    updated()
+    if (dirty.length) updated()
+    await this.pull(journal, updated)
+    if (failures) throw new Error('部分备忘待重试')
+  }
+
+  private async pull(journal: Journal, updated: () => void): Promise<void> {
     do {
-      const response = await this.api('changes?since=' + String(journal.cursor()))
+      const position = journal.position()
+      const response = await this.api('changes?since=' + position.split(':')[0], '', position)
       const page = JSON.parse(response.result as string) as Page
-      journal.pull(page)
-      if (page.notes.length) updated()
+      journal.pull(page, position)
+      if (page.notes.length || page.reset) updated()
       if (!page.more) break
+      // Give input and cancellation callbacks a turn between page transactions.
+      await new Promise<void>((resolve) => { setTimeout(() => resolve(), 0) })
     } while (!this.aborted && this.active())
   }
 

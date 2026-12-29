@@ -622,3 +622,32 @@ test('cross-process RDB emit notifies foreground Store and triggers refresh/sync
   await backgroundSync({ filesDir: '/test' })
   assert.equal(emitted, 1)
 })
+
+test('extension edits schedule once without a foreground UI and respect pause and account changes', async t => {
+  const db = openDb()
+  t.after(() => db.close())
+  const os = scheduler()
+  installNativeAdapters({ workScheduler: os })
+  const account = { id: uuid(), server: 'https://notes.test' }
+  const space = accountSpace(account)
+  const journal = new Journal(db, space)
+  new Journal(db, 'device').selectSession(JSON.stringify(account), account.server, space)
+  journal.save(makeNote(), false)
+  const { externalWrite, enqueueExternalSync } = storageRuntime()
+  const context = { applicationInfo: { name: 'plus.aimo.jotfinchos.test' } }
+  journal.set('paused', '1')
+  await externalWrite(context, db)
+  assert.equal(os.jobs.size, 0)
+  journal.set('paused', '0')
+  await externalWrite(context, db)
+  const first = os.jobs.get(2)
+  assert.equal(first.parameters.space, space)
+  assert.equal(first.bundleName, context.applicationInfo.name)
+  await externalWrite(context, db)
+  assert.equal(os.jobs.get(2), first)
+  os.jobs.clear()
+  let active = true
+  os.obtainAllWorks = async () => { active = false; return [] }
+  await enqueueExternalSync(space, context.applicationInfo.name, () => active)
+  assert.equal(os.jobs.size, 0)
+})

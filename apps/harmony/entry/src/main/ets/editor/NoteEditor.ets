@@ -5,7 +5,7 @@ import { fileIo as fs } from '@kit.CoreFileKit'
 import { image } from '@kit.ImageKit'
 import { Block, BUNDLE_NAME, makeNote, Note, Run, sameBlocks } from '../data/Model'
 import { Store, storeFor } from '../data/Store'
-import { editorCommand, format, highlightSegments, insertPhotos, kind, MAX_HIGHLIGHTS, Point, Positions, replace, styleAt, textOf, toolWidth, withBlocks } from './Editing'
+import { editorCommand, format, highlightSegments, imageWindow, insertPhotos, kind, MAX_HIGHLIGHTS, Point, Positions, replace, styleAt, textOf, toolWidth, withBlocks } from './Editing'
 import { decodePreview, exportZip, importImageUris, pickPhotos, SharedDraft } from './Transfer'
 import { canScanDocument, DocScanSheet } from './DocScan'
 import { allowedDropTypes, buildImagePathDragData, buildTextDragData, DROP_OPTIONS, hasDroppableContent, loadDropDraft } from './DragDrop'
@@ -22,6 +22,7 @@ const BULLET = 'M8 5H21M8 12H21M8 19H21M3 5H4M3 12H4M3 19H4'
 const NUMBER = 'M10 6H21M10 17H21M3 5L5 3V9M3 15C4 12 10 14 6 17L3 20H7'
 const THUMB_MAX_SIDE = 768
 const THUMB_CACHE_LIMIT = 12
+const THUMB_CONCURRENCY = 2
 
 interface Snapshot {
   blocks: Block[]
@@ -99,6 +100,11 @@ export struct NoteEditor {
   private loadingThumbs: Set<string> = new Set()
   private failedThumbs: Set<string> = new Set()
   private thumbGen: number = 0
+  private imageRows: number[] = []
+  private visibleImages: Set<number> = new Set<number>()
+  private wanted: Set<string> = new Set<string>()
+  private topRow: number = 0
+  private scrollTimer: number = -1
 
   aboutToAppear(): void {
     this.session.read = () => {
@@ -123,6 +129,8 @@ export struct NoteEditor {
     clearTimeout(this.thumbRedrawTimer)
     this.importId++
     this.thumbGen++
+    clearTimeout(this.scrollTimer)
+    this.wanted.clear()
     this.dragOver = false
     this.scanOpen = false
     if (this.dropKey) {
@@ -158,6 +166,7 @@ export struct NoteEditor {
       this.positions = new Positions(this.doc.blocks)
       if (changed) {
         this.importId++
+        this.thumbGen++
         this.pasted = false
         this.failedThumbs.clear()
         this.locate()
@@ -173,6 +182,7 @@ export struct NoteEditor {
     if (!this.ready) return
     const saved = this.session.restore
     if (saved && saved.id === this.doc.id) {
+      this.topRow = this.positions.at(saved.start).row
       this.draw(saved.start, saved.end)
       this.reveal(saved.scroll)
       return
@@ -184,6 +194,7 @@ export struct NoteEditor {
         this.getUIContext().getFocusController().requestFocus('jotfinch-body')
       } catch (_) { /* A window that is not yet focused still accepts taps. */ }
     }
+    this.topRow = row
     this.draw(this.positions.starts[row] + Math.max(0, i))
     if (row || i > 0) this.reveal()
     else this.reveal(0)
@@ -260,18 +271,23 @@ export struct NoteEditor {
     this.photoOpen = true
   }
 
-  private activeImagePaths(): Set<string> {
-    const paths = new Set<string>()
-    for (const block of this.doc.blocks) {
-      if (block.type === 'image' && block.attachmentId) paths.add(this.store.imagePath(block.attachmentId))
-    }
-    return paths
+  private followImages(): void {
+    if (this.imageRows.length <= THUMB_CACHE_LIMIT || this.scrollTimer !== -1) return
+    this.scrollTimer = setTimeout(() => {
+      this.scrollTimer = -1
+      if (!this.ready) return
+      try {
+        const y = this.getUIContext().vp2px(Math.max(0, this.scroll.currentOffset().yOffset - 8))
+        const glyph = this.controller.getLayoutManager().getGlyphPositionAtCoordinate(0, y)
+        this.topRow = this.positions.at(glyph.position).row
+        const window = imageWindow(this.imageRows, this.topRow, THUMB_CACHE_LIMIT)
+        if (window.some((row: number) => !this.visibleImages.has(row))) this.redraw()
+      } catch (_) { /* Layout can be temporarily unavailable during rotation. */ }
+    }, 90)
   }
 
   private trimThumbs(inUse: Set<string>): void {
-    if (this.thumbs.size <= THUMB_CACHE_LIMIT) return
     for (const entry of Array.from(this.thumbs.entries())) {
-      if (this.thumbs.size <= THUMB_CACHE_LIMIT) break
       if (inUse.has(entry[0])) continue
       this.thumbs.delete(entry[0])
       entry[1].release().catch(() => {})
@@ -295,58 +311,55 @@ export struct NoteEditor {
     }, 16)
   }
 
-  private loadThumb(path: string): void {
-    if (this.thumbs.has(path) || this.loadingThumbs.has(path)) return
-    this.loadingThumbs.add(path)
-    const gen = this.thumbGen
-    decodePreview(path, THUMB_MAX_SIDE).then((pixelMap: image.PixelMap) => {
-      this.loadingThumbs.delete(path)
-      if (gen !== this.thumbGen || !this.ready || this.thumbs.has(path)) {
-        pixelMap.release().catch(() => {})
-        return
-      }
-      this.thumbs.set(path, pixelMap)
-      this.failedThumbs.delete(path)
-      if (this.doc.blocks.some((b: Block) => b.type === 'image' && this.store.imagePath(b.attachmentId ?? '') === path)) {
+  private pumpThumbs(): void {
+    if (!this.ready) return
+    for (const path of this.wanted) {
+      if (this.loadingThumbs.size >= THUMB_CONCURRENCY) break
+      if (this.thumbs.has(path) || this.loadingThumbs.has(path) || this.failedThumbs.has(path)) continue
+      this.loadingThumbs.add(path)
+      const gen = this.thumbGen
+      decodePreview(path, THUMB_MAX_SIDE).then((pixelMap: image.PixelMap) => {
+        if (gen !== this.thumbGen || !this.ready || !this.wanted.has(path)) {
+          pixelMap.release().catch(() => {})
+          return
+        }
+        this.thumbs.set(path, pixelMap)
         this.scheduleThumbRedraw()
-      } else {
-        this.trimThumbs(this.activeImagePaths())
-      }
-    }).catch(() => {
-      this.loadingThumbs.delete(path)
-      if (gen === this.thumbGen) this.failedThumbs.add(path)
-    })
+      }).catch(() => {
+        if (gen === this.thumbGen) this.failedThumbs.add(path)
+      }).finally(() => {
+        this.loadingThumbs.delete(path)
+        this.pumpThumbs()
+      })
+    }
   }
 
-  private drawImage(block: Block, inUse: Set<string>): void {
+  private drawImage(block: Block, row: number, inUse: Set<string>): void {
     const path = this.store.imagePath(block.attachmentId ?? '')
-    if (!this.readable(path)) {
-      this.missing.push(path)
-      this.controller.addTextSpan('▧', { style: { fontSize: 36, fontColor: palette(this.dark).muted },
-        gesture: { onClick: () => this.toast('等待下载原图') } })
-      return
+    if (this.visibleImages.has(row)) {
+      if (!this.readable(path)) this.missing.push(path)
+      else {
+        inUse.add(path)
+        this.wanted.add(path)
+      }
     }
-    const cached = this.thumbs.get(path)
-    if (cached) {
-      this.thumbs.delete(path)
-      this.thumbs.set(path, cached)
-      inUse.add(path)
-      this.controller.addImageSpan(cached, {
-        imageStyle: { size: [this.photoWidth, Math.min(240, this.photoWidth * 0.75)], objectFit: ImageFit.Contain,
-          layoutStyle: { borderRadius: 12 } },
-        gesture: { onClick: () => this.openPhoto(path) }
-      })
-      return
-    }
-    if (!this.failedThumbs.has(path)) this.loadThumb(path)
-    this.controller.addTextSpan('▧', { style: { fontSize: 36, fontColor: palette(this.dark).muted },
-      gesture: { onClick: () => this.openPhoto(path) } })
+    // The placeholder occupies exactly one editor position and the final
+    // image size. Scrolling an original into memory must not move the caret.
+    const cached = inUse.has(path) ? this.thumbs.get(path) : undefined
+    this.controller.addImageSpan(cached ?? $r('app.media.finch_background'), {
+      imageStyle: { size: [this.photoWidth, Math.min(240, this.photoWidth * 0.75)], objectFit: ImageFit.Contain,
+        layoutStyle: { borderRadius: 12 } },
+      gesture: { onClick: () => {
+        if (this.readable(path)) this.openPhoto(path)
+        else this.toast('等待下载原图')
+      } }
+    })
   }
 
   private drawBlock(block: Block, row: number, search: string, remaining: number, inUse: Set<string>): number {
     if (row > 0) this.controller.addTextSpan('\n', { style: this.style(block, styleAt(block, 0)) })
     if (block.type === 'image') {
-      this.drawImage(block, inUse)
+      this.drawImage(block, row, inUse)
       return remaining
     }
     const label = this.positions.labels[row]
@@ -371,6 +384,12 @@ export struct NoteEditor {
     try {
       this.typing = undefined
       this.missing = []
+      this.wanted.clear()
+      this.imageRows = []
+      this.doc.blocks.forEach((block: Block, i: number) => {
+        if (block.type === 'image') this.imageRows.push(i)
+      })
+      this.visibleImages = new Set<number>(imageWindow(this.imageRows, this.topRow, THUMB_CACHE_LIMIT))
       this.controller.deleteSpans()
       const search = this.activeQuery.toLowerCase()
       let remaining = MAX_HIGHLIGHTS
@@ -387,6 +406,8 @@ export struct NoteEditor {
       this.drawing = false
     }
     this.trimThumbs(inUse)
+    this.pumpThumbs()
+    this.followImages()
   }
 
   private syncToolbar(): void {
@@ -427,10 +448,14 @@ export struct NoteEditor {
     this.updateUndo()
   }
 
-  private commit(blocks: Block[], force: boolean, start: number, end: number, repaint: boolean): void {
+  private commit(blocks: Block[], force: boolean, start: number, end: number, repaint: boolean,
+    inlineRow: number = -1): void {
     const previous = this.doc
     this.doc = withBlocks(previous, blocks)
-    this.positions = new Positions(blocks)
+    if (inlineRow >= 0) {
+      const length = textOf(blocks[inlineRow]).length
+      this.positions.shift(inlineRow, length - (this.positions.ends[inlineRow] - this.positions.starts[inlineRow]))
+    } else this.positions = new Positions(blocks)
     this.start = start
     this.end = end
     if (repaint) this.redraw()
@@ -494,7 +519,7 @@ export struct NoteEditor {
     const pos = inline ? to : new Positions(result.blocks).offset(result.caret)
     this.typing = inline ? explicit : undefined
     this.typingAt = pos
-    this.commit(result.blocks, end - start >= 2 || first.type === 'image', pos, pos, !inline)
+    this.commit(result.blocks, end - start >= 2 || first.type === 'image', pos, pos, !inline, inline ? a.row : -1)
   }
 
   private setKind(type: string): void {
@@ -892,7 +917,11 @@ export struct NoteEditor {
         radius: this.dragOver ? 12 : 0
       })
       .bindContentCover($$this.scanOpen, this.scanner)
-      .onScrollStop(() => this.session.changed())
+      .onDidScroll(() => this.followImages())
+      .onScrollStop(() => {
+        this.session.changed()
+        this.followImages()
+      })
       .onAreaChange((_old: Area, area: Area) => {
         const height = Number(area.height)
         if (height <= 0) return

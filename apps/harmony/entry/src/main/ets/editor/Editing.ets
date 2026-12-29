@@ -102,9 +102,25 @@ export class Positions {
     }
   }
 
+  // An inline edit changes the offsets after this row, never the list
+  // labels. Appending at the end of a long document stays constant-time.
+  shift(row: number, delta: number): void {
+    if (!delta) return
+    this.ends[row] += delta
+    for (let i = row + 1; i < this.ends.length; i++) {
+      this.starts[i] += delta
+      this.ends[i] += delta
+    }
+  }
+
   at(offset: number): Point {
     let row = 0
-    while (row + 1 < this.ends.length && offset > this.ends[row]) row++
+    let hi = this.ends.length - 1
+    while (row < hi) {
+      const mid = Math.floor((row + hi) / 2)
+      if (offset > this.ends[mid]) row = mid + 1
+      else hi = mid
+    }
     return { row: row, col: Math.max(0, Math.min(offset, this.ends[row]) - this.starts[row]) }
   }
 
@@ -112,6 +128,21 @@ export class Positions {
     const row = Math.min(point.row, this.starts.length - 1)
     return Math.min(this.ends[row], this.starts[row] + point.col)
   }
+}
+
+// Select a stable window of image paragraphs. Keep two images above
+// the viewport for small reverse scrolls and prefetch below it.
+export function imageWindow(rows: number[], top: number, limit: number): number[] {
+  if (rows.length <= limit) return rows
+  let lo = 0
+  let hi = rows.length
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2)
+    if (rows[mid] < top) lo = mid + 1
+    else hi = mid
+  }
+  const start = Math.min(rows.length - limit, Math.max(0, lo - 2))
+  return rows.slice(start, start + limit)
 }
 
 export interface Edit {

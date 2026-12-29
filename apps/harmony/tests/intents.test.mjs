@@ -8,7 +8,7 @@ const entryDir = new URL('../entry/src/main/', import.meta.url)
 
 // Build an isolated runtime that evaluates the real IntentsBridge.ets and
 // InsightIntentExecutorImpl.ets sources with mock HarmonyOS kit adapters.
-const dataModules = ['Model', 'Sql', 'LibraryIndex', 'Journal', 'Credentials', 'WidgetData', 'WidgetBridge', 'IntentsBridge']
+const dataModules = ['Model', 'Sql', 'LibraryIndex', 'Journal', 'Credentials', 'WidgetData', 'SyncWork', 'WidgetBridge', 'IntentsBridge']
 const source = [
   ...dataModules.map(name => 'ets/data/' + name + '.ets'),
   'ets/entryability/InsightIntentExecutorImpl.ets'

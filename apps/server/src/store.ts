@@ -6,10 +6,13 @@ import { gzipSync, gunzipSync } from 'node:zlib'
 import { ApiError, resolve, type Note, type Operation, type Outcome } from './model.js'
 
 export const pageSize = 100
+// Include the envelope, separators and optional checkpoint in the byte budget.
+// A single larger document travels alone so even old notes always make progress.
+export const pageBytes = 2 * 1024 * 1024 - 1024
 export const legacy = { id: '00000000-0000-4000-8000-000000000000', email: '', name: '个人空间' }
 export type User = typeof legacy
 export type Identity = { issuer: string; subject: string; email: string; name: string }
-export type Entry = { cursor: number; note: Note }
+export type Entry = { cursor: number; note: Note; more: boolean }
 export type Saved = { outcome: Outcome; changed?: number }
 export interface Store {
   account(identity: Identity): Promise<User>
@@ -17,8 +20,11 @@ export interface Store {
   session(hash: string): Promise<User | undefined>
   revoke(hash: string): Promise<void>
   cursor(owner?: string): Promise<number>
+  checkpoint(owner: string, cursor: number, issue?: boolean): Promise<string | undefined>
   page(since: number, owner?: string): Promise<Entry[]>
   save(op: Operation, owner?: string): Promise<Saved>
+  waiting?(): number
+  volume?(): Promise<{ notes: number; receipts: number; checkpoints: number }>
   close(): Promise<void>
 }
 
@@ -44,6 +50,7 @@ function init(db: DatabaseSync) {
     db.exec(
       [
         'CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,issuer TEXT NOT NULL,subject TEXT NOT NULL,email TEXT NOT NULL,name TEXT NOT NULL,UNIQUE(issuer,subject),UNIQUE(issuer,email))',
+        'CREATE TABLE IF NOT EXISTS sync_marks(owner TEXT NOT NULL REFERENCES accounts(id),cursor INTEGER NOT NULL,mark TEXT NOT NULL,PRIMARY KEY(owner,cursor))',
         'CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES accounts(id),expires INTEGER NOT NULL)',
         'CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires)',
         'CREATE TABLE IF NOT EXISTS notes(owner TEXT NOT NULL REFERENCES accounts(id),id TEXT NOT NULL,cursor INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(owner,id),UNIQUE(owner,cursor))',
@@ -76,7 +83,21 @@ export function sqlite(path: string): Store {
   init(db)
   const latest = db.prepare('SELECT coalesce(max(cursor),0) AS cursor FROM notes WHERE owner=?')
   const current = db.prepare('SELECT body FROM notes WHERE owner=? AND id=?')
-  const read = db.prepare('SELECT cursor,body FROM notes WHERE owner=? AND cursor>? ORDER BY cursor LIMIT ?')
+  const findMark = db.prepare('SELECT mark FROM sync_marks WHERE owner=? AND cursor=?')
+  const addMark = db.prepare('INSERT OR IGNORE INTO sync_marks VALUES(?,?,?)')
+  // Size the candidates without materializing their bodies in Node.
+  const read = db.prepare(`
+    WITH candidates AS (
+      SELECT cursor, length(CAST(body AS BLOB)) + 1 AS bytes FROM notes
+      WHERE owner=? AND cursor>? ORDER BY cursor LIMIT ?
+    ), sized AS (
+      SELECT cursor, sum(bytes) OVER (ORDER BY cursor) AS total,
+        row_number() OVER (ORDER BY cursor) AS idx, count(*) OVER () AS available
+      FROM candidates
+    )
+    SELECT n.cursor,n.body,s.idx<s.available AS more
+    FROM sized s JOIN notes n ON n.owner=? AND n.cursor=s.cursor
+    WHERE s.idx=1 OR (s.idx<=? AND s.total<=?) ORDER BY s.cursor`)
   const receipt = db.prepare('SELECT digest,body FROM receipts WHERE owner=? AND id=?')
   const save = db.prepare(
     'INSERT INTO notes VALUES(?,?,?,?) ON CONFLICT(owner,id) DO UPDATE SET cursor=excluded.cursor,body=excluded.body',
@@ -122,8 +143,13 @@ export function sqlite(path: string): Store {
     async cursor(owner = legacy.id) {
       return cursor(owner)
     },
+    async checkpoint(owner, position, issue = false) {
+      if (issue) addMark.run(owner, position, randomUUID())
+      return findMark.get(owner, position)?.mark as string | undefined
+    },
     async page(since, owner = legacy.id) {
-      return read.all(owner, since, pageSize + 1).map((row) => ({
+      return read.all(owner, since, pageSize + 1, owner, pageSize, pageBytes).map((row) => ({
+        more: Boolean(row.more),
         cursor: Number(row.cursor),
         note: JSON.parse(String(row.body)),
       }))

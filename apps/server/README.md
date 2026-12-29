@@ -48,6 +48,13 @@ node --env-file=/etc/jotfinch.env apps/server/dist/index.js
 - 0.1.x 的共享笔记、回执和附件保留在独立历史空间。升级不会自动授权给首个登录账号。需要查看旧数据时，可用备份在隔离的非生产环境按旧密钥模式打开。历史模式仅在不配置 OIDC、设置独立 `JOTFINCH_SYNC_KEY` 且非生产时启用。生产实例拒绝共享密钥。
 - 软删除记录、操作回执和附件目前长期保留。监控磁盘使用量，备份数据库和桶，定期演练恢复。
 
+## 就绪检查与恢复
+
+- 用 `GET /health` 检查进程，用 `GET /ready` 检查数据库可读性。就绪失败返回 503。PostgreSQL 最多 5 个连接，获取连接、单条语句和等待锁分别限制为 8、12 和 5 秒。
+- 有 API 请求时每分钟输出 `api_minute`，包含请求数、5xx 和 413 计数、P95 耗时所在区间的上界、最大分页字节数、已上传附件字节、采样到的最大排队数和事件流数。慢请求（至少 1 秒）、5xx、413 额外输出 `api_warning`。启动及每小时采集 PostgreSQL 笔记、回执、检查点表的占用量 `database_bytes`。日志不记录正文、用户、完整路径和票据。
+- 升级前备份数据库，校验备份可读，并保留旧运行目录。迁移 `0002_sync_marks` 仅新增表，旧服务端可以在迁移后的数据库上运行。切回旧版时保留新增表。备份要覆盖所有表和迁移记录，附件桶另行备份。不要按时间直接删除回执和检查点。
+- 演练时将备份恢复到隔离库，检查 `/ready`，用测试账号写入、分页、重放同一操作，并核对旧进度触发的全量对账。旧端兼容及分页约定见[同步协议](../../docs/protocol.md)。
+
 ## 源码验证
 
 仓库根目录执行 `pnpm install --frozen-lockfile`、`pnpm typecheck`、`pnpm test`、`pnpm build`。可设置 `JOTFINCH_TEST_DATABASE_URL` 额外测试 PostgreSQL，此地址只能指向本地可丢弃、名称以 `_test` 结尾的测试库。执行 `pnpm package:server` 在 `artifacts/` 生成 `jotfinch-server.tar.gz`，仅打包运行文件、迁移、示例和说明。

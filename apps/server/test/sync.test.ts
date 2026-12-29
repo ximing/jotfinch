@@ -185,6 +185,8 @@ test(
     assert.ok(['localhost', '127.0.0.1'].includes(url.hostname) && url.pathname.endsWith('_test'))
     const db = await postgres(testDb!)
     await concurrent(db)
+    assert.ok((await db.volume!()).receipts > 0)
+    await budgetAndRestore(db)
     const cursor = await db.cursor()
     await db.close()
     const restarted = await postgres(testDb!)
@@ -238,4 +240,60 @@ test('media tickets constrain method and payload, then return original image byt
   const result = await app.inject(new URL(read.json().url).pathname)
   assert.equal(result.statusCode, 200)
   assert.deepEqual(result.rawPayload, payload)
+})
+
+async function budgetAndRestore(db: Store) {
+  const app = await buildApp(cfg, { ...db, close: async () => {} })
+  try {
+    const start = await db.cursor()
+    const a = create()
+    a.blocks[0]!.runs = [run('一'.repeat(750000))]
+    const base = (await app.inject(post(op(a)))).json().note as Note
+    const update = op({ ...base, pinned: true }, base)
+    assert.equal((await app.inject(post(update))).statusCode, 200)
+    assert.equal((await app.inject(post(update))).statusCode, 200)
+    await db.save(op(create()))
+    const read = (since: number, mark: string) => app.inject({
+      url: '/api/changes?since=' + since,
+      headers: { ...headers, 'x-jotfinch-sync': since + ':' + mark },
+    })
+    const page = (await read(0, '')).json()
+    assert.equal(page.reset, false)
+    assert.ok(page.checkpoint)
+    const data = await db.page(start)
+    assert.equal(data.length, 1)
+    assert.equal(data[0]!.note.pinned, true)
+    assert.equal(data[0]!.more, true)
+    const next = (await read(page.cursor, page.checkpoint)).json()
+    assert.equal(next.reset, false)
+    assert.ok(next.cursor > page.cursor)
+    const after = (await read(page.cursor, randomUUID())).json()
+    assert.equal(after.reset, true)
+    const cursor = await db.cursor()
+    const stale = { ...headers, 'x-jotfinch-sync': cursor + ':' + randomUUID() }
+    assert.equal((await app.inject({ ...post(op(create())), headers: stale })).statusCode, 412)
+    assert.equal(await db.cursor(), cursor)
+    const huge = create()
+    huge.blocks[0]!.runs = [run('大'.repeat(1400000))]
+    assert.equal((await app.inject(post(op(huge)))).statusCode, 413)
+    assert.equal(await db.cursor(), cursor)
+    assert.equal((await app.inject('/ready')).statusCode, 200)
+  } finally {
+    await app.close()
+  }
+}
+
+test('SQLite pages by size and rejects writes on missing checkpoints without affecting old clients', async t => {
+  const db = sqlite(':memory:')
+  t.after(() => db.close())
+  await budgetAndRestore(db)
+})
+
+test('readiness reflects a database outage without taking down liveness', async t => {
+  const db = sqlite(':memory:')
+  db.cursor = async () => { throw Error('offline') }
+  const app = await buildApp(cfg, db)
+  t.after(() => app.close())
+  assert.equal((await app.inject('/ready')).statusCode, 503)
+  assert.equal((await app.inject('/health')).statusCode, 200)
 })

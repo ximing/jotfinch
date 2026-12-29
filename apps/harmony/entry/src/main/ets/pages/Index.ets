@@ -601,8 +601,11 @@ struct Index {
       this.failed = undefined
       this.beforeFailure = undefined
       if (saved.id !== note.id) this.toast('两份内容均已保留，正在编辑冲突副本')
-    } catch {
-      if (!this.unsaved) this.beforeFailure = before
+    } catch (error) {
+      if (!this.unsaved) {
+        this.beforeFailure = before
+        this.toast((error as Error).message || '未能保存备忘')
+      }
       this.failed = note
       this.unsaved = true
     }
