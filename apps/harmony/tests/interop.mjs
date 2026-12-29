@@ -537,6 +537,15 @@ test('large notes stay editable and deletable without duplicating the baseline',
   await reader.sync()
   assert.equal(reader.journal.note(note.id).deleted, true)
   assert.equal(reader.journal.note(note.id).rev, 3)
+  journal.save({ ...journal.note(note.id), pinned: true, deleted: false }, true)
+  await sync()
+  await reader.sync()
+  const restored = reader.journal.note(note.id)
+  assert.equal(restored.rev, 4)
+  assert.equal(restored.pinned, true)
+  assert.equal(restored.deleted, false)
+  assert.equal(restored.blocks[0].runs[0].text, edit.blocks[0].runs[0].text)
+  assert.equal(journal.pending(), 0)
 })
 
 test('large sync pages respect a byte budget, keep the last cursor and drain all notes', async t => {
@@ -593,4 +602,52 @@ test('a restored database can reuse and overtake the cursor without losing remot
   await reader.sync()
   assert.ok(reader.journal.note(pending.id))
   assert.ok(reader.journal.note(old.id))
+})
+
+test('a backlog of thirty edits gives remote changes a turn every eight uploads', async t => {
+  const { api, key } = await service(t)
+  const calls = []
+  const { journal, sync } = wire(t, key, () => api, calls)
+  for (let i = 0; i < 30; i++) journal.save(kit.makeNote(), false)
+  await sync()
+  let written = 0
+  const pulls = []
+  for (const call of calls) {
+    if (call.path === '/api/notes') written++
+    if (call.path === '/api/changes') pulls.push(written)
+  }
+  assert.deepEqual(pulls, [8, 16, 24, 30])
+  assert.equal(journal.cursor(), 30)
+  assert.equal(journal.pending(), 0)
+})
+
+test('two transient write failures still allow pulls and retry both frozen operations verbatim', async t => {
+  const { api, key } = await service(t)
+  const remote = kit.makeNote()
+  const seeded = await api.inject({ method: 'POST', url: '/api/notes',
+    headers: { authorization: 'Bearer ' + key }, payload: { opId: randomUUID(), note: remote } })
+  assert.equal(seeded.statusCode, 200)
+  const attempts = []
+  const unstable = {
+    async inject(request) {
+      const res = await api.inject(request)
+      if (request.url !== '/api/notes') return res
+      attempts.push(request.payload)
+      // The server committed but the client only received a proxy error.
+      if (attempts.length <= 2) return { statusCode: 503, rawPayload: Buffer.alloc(0), body: '' }
+      return res
+    }
+  }
+  const { journal, sync } = wire(t, key, () => unstable)
+  journal.save(kit.makeNote(), false)
+  journal.save(kit.makeNote(), false)
+  await assert.rejects(sync(), /待重试/)
+  assert.equal(journal.pending(), 2)
+  assert.equal(journal.note(remote.id).rev, 1)
+  assert.equal(journal.cursor(), 3)
+  await sync()
+  assert.deepEqual(attempts.slice(2), attempts.slice(0, 2))
+  assert.equal(journal.pending(), 0)
+  assert.equal(journal.cursor(), 3)
+  assert.equal(journal.notes().length, 3)
 })
