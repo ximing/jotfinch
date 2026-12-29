@@ -28,6 +28,7 @@ final class BodyView: NSTextView {
     }
     var onCommit: (() -> Void)?
     var compact = false
+    var listIndent: CGFloat { compact ? 0 : 29 }
     private(set) var preview: ImagePreview?
     private var pressedImage: ImageHit?
     private var highlightedImage: NSRange?
@@ -60,7 +61,7 @@ final class BodyView: NSTextView {
         view.drawsBackground = false
         view.insertionPointColor = Ink.honey
         view.selectedTextAttributes = [.backgroundColor: Ink.select]
-        view.textContainerInset = NSSize(width: compact ? 24 : 38, height: compact ? 8 : 16)
+        view.textContainerInset = NSSize(width: compact ? 24 : 38, height: compact ? 8 : 10)
         view.isVerticallyResizable = true
         view.isHorizontallyResizable = false
         view.minSize = .zero
@@ -76,13 +77,17 @@ final class BodyView: NSTextView {
 
     private func style(_ block: Block, _ r: Run) -> [NSAttributedString.Key: Any] {
         var size: CGFloat = compact ? 14 : 16
-        if block.type == .title { size = compact ? 20 : 28 }
-        if block.type == .heading { size = compact ? 17 : 21 }
+        if block.type == .title { size = compact ? 20 : 26 }
+        if block.type == .heading { size = compact ? 17 : 20 }
         size += r.size == .s ? -2 : (r.size == .l ? 4 : 0)
         let weight: NSFont.Weight = r.bold ? .bold : ([.title, .heading].contains(block.type) ? .semibold : .regular)
         let font = NSFont.systemFont(ofSize: size, weight: weight)
         let para = NSMutableParagraphStyle()
-        para.lineSpacing = compact ? 2 : 4
+        if block.type.isList {
+            para.firstLineHeadIndent = listIndent
+            para.headIndent = listIndent
+        }
+        para.lineSpacing = compact ? 2 : 3
         para.paragraphSpacing = block.type == .title ? 12 : (compact ? 5 : 8)
         para.minimumLineHeight = ceil(size * 1.35)
         let done = block.type == .check && block.checked
@@ -555,7 +560,7 @@ final class BodyView: NSTextView {
 
     override func layout() {
         super.layout()
-        gutter.frame = NSRect(x:0,y:0,width:textContainerInset.width+3,height:bounds.height)
+        gutter.frame = NSRect(x:0,y:0,width:textContainerInset.width+3+listIndent,height:bounds.height)
     }
 
     fileprivate func paintGutter() {
@@ -573,8 +578,8 @@ final class BodyView: NSTextView {
                 let glyph = lm.glyphIndexForCharacter(at: range.location)
                 line = lm.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
             } else { line = lm.extraLineFragmentUsedRect }
-            let side: CGFloat = compact ? 15 : 18
-            let rect = NSRect(x: origin.x - side - 3, y: origin.y + line.minY + (compact ? 2 : 3),
+            let side: CGFloat = compact ? 15 : 21
+            let rect = NSRect(x: origin.x + listIndent - side - 3, y: origin.y + line.minY + (compact ? 2 : 1),
                               width: side, height: side)
             guard visibleRect.intersects(rect) else { continue }
             if b.type == .check {
@@ -587,9 +592,9 @@ final class BodyView: NSTextView {
                     tick.line(to: NSPoint(x: rect.midX - 0.7,y: rect.maxY - side*0.32))
                     tick.line(to: NSPoint(x: rect.maxX - side*0.24,y: rect.minY + side*0.32))
                     tick.lineWidth = 1.8; tick.lineCapStyle = .round; tick.lineJoinStyle = .round
-                    NSColor.white.setStroke(); tick.stroke()
+                    Ink.checkInk.setStroke(); tick.stroke()
                 } else {
-                    Ink.check.setStroke(); circle.lineWidth = 1.6; circle.stroke()
+                    Ink.muted.setStroke(); circle.lineWidth = 1.1; circle.stroke()
                 }
             } else {
                 let mark = b.type == .bullet ? "•" : "\(number)."
@@ -600,7 +605,7 @@ final class BodyView: NSTextView {
         }
     }
 
-    fileprivate func tryToggle(_ point: NSPoint) -> Bool {
+    private func tryToggle(_ point: NSPoint) -> Bool {
         guard let (i,_) = hoverRects.first(where: { $0.1.contains(point) }) else { return false }
         toggle(i)
         return true
@@ -728,11 +733,6 @@ private final class ListGutter: NSView {
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) { editor?.paintGutter() }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) {
-        guard let editor else { return }
-        if !editor.tryToggle(convert(event.locationInWindow, from:nil)) {
-            window?.makeFirstResponder(editor)
-        }
-    }
+    // The marker layer overlaps ordinary text. BodyView routes clicks on both.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

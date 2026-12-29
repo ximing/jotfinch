@@ -45,7 +45,8 @@ enum Ink {
     static let select = color(0xFFF2C4, 0x443819)
     static let highlight = color(0xFFE484, 0x685515)
     static let honey = color(0x926600, 0xFFCF3C)
-    static let check = color(0xE8B807, 0xFFCF3C)
+    static let check = color(0xE8B807, 0xE8B807)
+    static let checkInk = color(0x392D00, 0x392D00)
     static let text = color(0x191B20, 0xF5F5F6)
     static let muted = color(0x60636A, 0xB6B8BF)
 }
@@ -61,6 +62,7 @@ class Paper: NSView {
 
 @MainActor
 func icon(_ name: String, _ description: String = "", size: CGFloat = 15) -> NSImage {
+    if let image = FinchArt.symbol(name, size:size + 4) { return image }
     let config = NSImage.SymbolConfiguration(pointSize: size, weight: .medium)
     return NSImage(systemSymbolName: name, accessibilityDescription: description)?
         .withSymbolConfiguration(config) ?? NSImage()

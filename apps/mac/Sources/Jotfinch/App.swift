@@ -104,6 +104,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             fflush(stdout)
             return
         }
+        #if DEBUG
+        if isolated && ProcessInfo.processInfo.environment["JF_PREVIEW"] != nil { return }
+        #endif
         main.makeKeyAndOrderFront(nil)
         if library.editorVisible { main.makeFirstResponder(library.editor.body) }
         NSApp.activate()
@@ -169,6 +172,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func showStatus(_ message: String) {
         status = message
+        library?.setStatus(message)
         settingsWindow?.refreshStatus()
         if !benchmarking { desktopWidget.refresh() }
         for sheet in sheets {
@@ -744,6 +748,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func setThemeMode(_ mode: ThemeMode) {
         themeMode = mode
+        library?.updateTheme()
         if useSystemPreferences {
             UserDefaults.standard.set(mode.rawValue, forKey: Self.themePreference)
         }
@@ -856,27 +861,33 @@ extension App {
     func preparePreview() throws {
         NSApp.appearance = NSAppearance(named:.aqua)
         if try store.summaries().isEmpty {
-            try store.createFolder("风景")
-            try store.createFolder("旅行")
             for (i,data) in [
-                ("周末购物清单","生活","鸡蛋"),("下周的三件事","工作","开一次短会，确认上线时间"),
-                ("旅行带什么","旅行","相机、备用电池、充电线"),("书摘","灵感","让每件东西都有自己的地方。"),
-                ("给窗台的花换盆","生活","去花市看看素色的陶盆"),
-                ("日落前去骑车","","沿河到公园，返程走石桥"),
-                ("柠檬气泡水","食谱","薄荷叶和青柠各少许"),
-                ("半日徒步","旅行","山顶的观景台适合看日出"),
-                ("换季收纳","","准备两个宽口储物箱")
+                ("周末去景德镇","旅行","周五下班出发，在陶溪川附近住两晚。"),
+                ("读书笔记 · 冬日漫步","阅读","走得慢一点，才看得清窗里的灯。"),
+                ("家里的采购清单","生活","牛奶、乌龙茶和小番茄"),
+                ("十二月的小结","工作","整理今年的设计稿，约定下次复盘时间。"),
+                ("早晨的几件小事","生活","醒来先把窗户打开，煮一壶水。"),
+                ("备忘录里的灵感","","记录随手想到的小点子。"),
+                ("周六的书单","阅读","先看完书桌左边那本。"),
+                ("窗台的植物","","绿萝和文竹"),
+                ("散步时拍照的地方","旅行","晴天的午后")
             ].enumerated() {
-                var n = Note(updatedAt:nowMillis() - Int64(i*3_600_000),folder:data.1,pinned:i==0,
+                var n = Note(updatedAt:nowMillis() - Int64(i*21_600_000),folder:data.1,pinned:i<2,
                              blocks:[Block(type:.title,runs:[Run(text:data.0)]),Block(runs:[Run(text:data.2)])])
                 if i == 0 {
-                    n.blocks[1].type = .check
-                    n.blocks[1].checked = true
-                    n.blocks.append(Block(type:.check,runs:[Run(text:"牛奶",bold:true)]))
-                    n.blocks.append(Block(type:.check,runs:[Run(text:"咖啡豆")]))
-                    n.blocks.append(Block(type:.check,runs:[Run(text:"全麦面包")]))
+                    n.blocks += [
+                        Block(type:.heading,runs:[Run(text:"散步路线")]),
+                        Block(runs:[Run(text:"上午去御窑博物馆，沿着老城的小巷慢慢走。下午留给集市，选一只日常用的茶杯。")]),
+                        Block(type:.heading,runs:[Run(text:"出发前")]),
+                        Block(type:.check,checked:true,runs:[Run(text:"订好返程车票")]),
+                        Block(type:.check,runs:[Run(text:"相机电池充电")]),
+                        Block(type:.check,runs:[Run(text:"带上轻便雨衣")])
+                    ]
                 }
-                if i == 1 || i == 4 { n.blocks[1].type = .check }
+                if i == 2 {
+                    n.blocks[1].type = .check
+                    n.blocks.append(Block(type:.check,runs:[Run(text:"厨房纸")]))
+                }
                 try store.save(n)
             }
         }
@@ -885,7 +896,6 @@ extension App {
     func capture(_ prefix: String) {
         guard isolated else { return }
         let note = library.editor.note
-        if panels[note.id] == nil { desktop(note) }
         func save(_ view: NSView?, _ name: String) {
             guard let view else { return }
             view.layoutSubtreeIfNeeded()
@@ -902,15 +912,30 @@ extension App {
             main.contentView?.layoutSubtreeIfNeeded()
         }
         main.makeFirstResponder(nil)
+        resize(1000)
+        save(main.contentView,"-standard")
         resize(1170)
         save(main.contentView,"-wide")
-        showSettings()
-        save(settingsWindow?.contentView,"-settings")
-        NSApp.appearance = NSAppearance(named:.darkAqua)
-        save(settingsWindow?.contentView,"-settings-dark")
-        settingsWindow?.close()
+        setThemeMode(.dark)
         save(main.contentView,"-wide-dark")
-        NSApp.appearance = NSAppearance(named:.aqua)
+        setThemeMode(.light)
+        library.showTasks(true)
+        save(main.contentView,"-wide-tasks")
+        library.showTasks(false)
+        let libraryOnly = ProcessInfo.processInfo.environment["JF_LIBRARY_ONLY"] == "1"
+        if !libraryOnly {
+            library.items.selectRowIndexes(IndexSet(integersIn: 0..<2), byExtendingSelection: false)
+            save(main.contentView,"-multi")
+            library.reveal(note)
+            if panels[note.id] == nil { desktop(note) }
+            panels[note.id]?.setContentSize(NSSize(width: 335, height: 362))
+            showSettings()
+            save(settingsWindow?.contentView,"-settings")
+            setThemeMode(.dark)
+            save(settingsWindow?.contentView,"-settings-dark")
+            settingsWindow?.close()
+            setThemeMode(.light)
+        }
         resize(770)
         save(main.contentView,"-medium")
         resize(386)
@@ -926,6 +951,7 @@ extension App {
         library.reveal(note)
         resize(340)
         save(main.contentView,"-editor")
+        if libraryOnly { return }
         desktopWidget.show()
         main.close()
         save(desktopWidget.panel?.contentView,"-widget")
@@ -934,7 +960,7 @@ extension App {
         desktopWidget.setCompact(true)
         save(desktopWidget.panel?.contentView,"-widget-small")
         if let sticky = panels[note.id]?.contentView as? NoteSheet {
-            sticky.body.toggle(2)
+            sticky.body.toggle(6)
             save(sticky,"-desktop")
         }
     }

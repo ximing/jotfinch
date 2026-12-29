@@ -27,7 +27,20 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
     private let footerDivider = Paper(Ink.line)
     private let list = ImageDropPane(Ink.pane)
     private let shade = Shade(NSColor.black.withAlphaComponent(0.2))
-    private let brand = label("Jotfinch",19,Ink.text,weight:.semibold)
+    private let logo = NSImageView(image: FinchArt.logo)
+    private let emptyLogo = NSImageView(image: FinchArt.logo)
+    private let brand = label("Jotfinch",19,Ink.text,weight:.bold)
+    private let syncLabel = label("",12,Ink.muted)
+    private lazy var theme = Pill("",symbol:"circle.lefthalf.filled",help:"外观主题",size:13) { [weak self] _ in
+        guard let self else { return }
+        let next: ThemeMode
+        switch self.host.themeMode {
+        case .system: next = .light
+        case .light: next = .dark
+        case .dark: next = .system
+        }
+        self.host.setThemeMode(next)
+    }
     private let listTitle = label("",25,Ink.text,weight:.bold)
     private let count = label("",13,Ink.muted)
     private let empty = label("",14,Ink.muted)
@@ -42,17 +55,31 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
     private var counts = [Folder:Int]()
     private(set) var entries = [Listing]()
 
-    private lazy var closeDrawer = Pill("",symbol:"sidebar.left",help:"关闭文件夹",size:16) { [weak self] _ in
-        self?.setDrawer(false)
+    private lazy var closeDrawer = Pill("",symbol:"sidebar.left",help:"收起侧栏",size:13) { [weak self] _ in
+        self?.toggleSidebar()
+    }
+    private func toggleSidebar() {
+        if bounds.width >= 920 {
+            hiddenSidebar.toggle()
+            setDrawer(false)
+        } else { setDrawer(!drawer) }
+    }
+
+    func updateTheme() {
+        let mode = host.themeMode
+        theme.image = icon(mode == .system ? "circle.lefthalf.filled" : mode == .light ? "sun.max" : "moon", size:14)
+        theme.toolTip = "外观主题 · " + mode.title
+        theme.setAccessibilityValue(mode.title)
+    }
+
+    func setStatus(_ value: String) {
+        syncLabel.stringValue = value
+        syncLabel.toolTip = value
     }
     private lazy var collapse = Pill("",symbol:"sidebar.left",help:"显示或隐藏文件夹",size:16) { [weak self] _ in
-        guard let self else { return }
-        if self.bounds.width >= 920 {
-            self.hiddenSidebar.toggle()
-            self.setDrawer(false)
-        } else { self.setDrawer(!self.drawer) }
+        self?.toggleSidebar()
     }
-    private lazy var options = Pill("",symbol:"ellipsis",help:"更多操作",size:17) { [weak self] sender in
+    private lazy var options = Pill("",symbol:"ellipsis",help:"更多操作",size:16) { [weak self] sender in
         guard let self else { return }
         sender.show(self.optionsMenu())
     }
@@ -116,9 +143,13 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         let batch = selectedIDs.count > 1
         create.isHidden = batch
         moveSelection.isHidden = !batch
-        count.stringValue = batch ? "已选 \(selectedIDs.count) 条备忘" : (tasks
-            ? "\(entries.count) 项待办 · \(entries.filter { $0.task?.checked == true }.count) 项已完成"
-            : "\(entries.count) 条备忘")
+        let text = batch ? "已选 \(selectedIDs.count) 条" : (tasks
+            ? "\(entries.filter { $0.task?.checked == false }.count) 项未完成"
+            : "\(entries.count) 条")
+        if count.stringValue != text {
+            count.stringValue = text
+            needsLayout = true
+        }
         refreshHighlight()
     }
 
@@ -239,16 +270,21 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         editor.goBack = { [weak self] in self?.back() }
         shade.closeDrawer = { [weak self] in self?.setDrawer(false) }
         [list,editor,shade,sidebar,divider].forEach { $0.clipsToBounds = true; addSubview($0) }
-        [brand,closeDrawer,leftScroll,footerDivider,settings].forEach { sidebar.addSubview($0) }
-        [middleScroll,searchBar,listTitle,count,empty,collapse,modes,options,create].forEach { list.addSubview($0) }
+        [logo,brand,theme,closeDrawer,leftScroll,footerDivider,settings,syncLabel].forEach { sidebar.addSubview($0) }
+        [middleScroll,searchBar,listTitle,count,emptyLogo,empty,collapse,modes,options,create].forEach { list.addSubview($0) }
         modes.addSubview(memos)
         modes.addSubview(todos)
         searchBar.addSubview(search)
-        for pill in [collapse,options,closeDrawer] { pill.tint = Ink.pill }
+        for pill in [collapse,options] { pill.tint = Ink.pill }
+        for pill in [theme,closeDrawer] { pill.contentTintColor = Ink.muted }
+        for image in [logo, emptyLogo] { image.imageScaling = .scaleProportionallyUpOrDown }
+        count.alignment = .right
+        syncLabel.alignment = .right
+        updateTheme()
         settings.alignment = .left
         settings.horizontalPadding = 12
         settings.iconSpacing = 7
-        settings.contentTintColor = Ink.muted
+        settings.contentTintColor = Ink.honey
         create.tint = Ink.check
         create.contentTintColor = .white
         search.isBordered = false
@@ -261,7 +297,7 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         for (table,scroll) in [(items,middleScroll),(folders,leftScroll)] {
             table.headerView = nil
             table.addTableColumn(NSTableColumn(identifier:NSUserInterfaceItemIdentifier("row")))
-            table.rowHeight = table === items ? 80 : 44
+            table.rowHeight = table === items ? 84 : 48
             table.style = .plain
             table.intercellSpacing = .zero
             table.delegate = self
@@ -303,15 +339,15 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         let h = bounds.height
         guard w > 0, h > 0 else { return }
         if wide { drawer = false }
-        let side: CGFloat = wide ? min(246,max(198,floor(w*0.202))) : min(300,floor(w*0.786))
+        let side: CGFloat = wide ? min(268,max(208,floor(w*0.21))) : min(300,floor(w*0.786))
         let left: CGFloat = wide ? side : 0
-        let mid: CGFloat = single ? w : min(358,max(270,floor((w-left)*0.355)))
+        let mid: CGFloat = single ? w : min(402,max(284,floor(w*0.30)))
         let offset: CGFloat = drawer && single ? side : left
         sidebar.isHidden = !wide && !drawer
         shade.isHidden = !drawer
         divider.isHidden = sidebar.isHidden
-        brand.isHidden = drawer
-        closeDrawer.isHidden = wide
+        collapse.isHidden = wide
+        editor.hasSidebar = wide
         list.isHidden = single && detail
         editor.isHidden = single && !detail
         editor.showsBack = single
@@ -321,29 +357,36 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
         list.frame = NSRect(x:offset,y:0,width:mid,height:h)
         let editorX = single ? 0 : left+mid
         editor.frame = NSRect(x:editorX,y:0,width:w-editorX,height:h)
-        brand.frame = NSRect(x:22,y:h-43,width:side-44,height:28)
-        closeDrawer.frame = NSRect(x:16,y:h-47,width:38,height:38)
-        leftScroll.frame = NSRect(x:11,y:60,width:side-22,height:max(0,h-120))
-        footerDivider.frame = NSRect(x:21,y:52,width:side-42,height:1)
-        settings.frame = NSRect(x:11,y:9,width:side-22,height:36)
-        let inset: CGFloat = single ? 16 : 13
+        let pad: CGFloat = side < 223 ? 12 : 18
+        logo.frame = NSRect(x:pad,y:h-49,width:34,height:34)
+        closeDrawer.frame = NSRect(x:side-42,y:h-48,width:32,height:32)
+        theme.frame = NSRect(x:side-74,y:h-48,width:32,height:32)
+        brand.frame = NSRect(x:pad+40,y:h-46,width:theme.frame.minX-pad-40,height:27)
+        leftScroll.frame = NSRect(x:12,y:61,width:side-24,height:max(0,h-125))
+        footerDivider.frame = NSRect(x:12,y:58,width:side-24,height:1)
+        settings.frame = NSRect(x:11,y:10,width:90,height:36)
+        syncLabel.frame = NSRect(x:100,y:18,width:max(0,side-116),height:19)
+        let inset: CGFloat = mid < 310 ? 12 : 16
         let bar = mid-2*inset
-        collapse.frame = NSRect(x:inset,y:h-47,width:38,height:38)
-        options.frame = NSRect(x:mid-inset-38,y:h-47,width:38,height:38)
-        let segment: CGFloat = single ? 140 : 132
-        modes.frame = NSRect(x:floor((mid-segment)/2),y:h-47,width:segment,height:38)
-        memos.frame = NSRect(x:3,y:3,width:segment/2-3,height:32)
-        todos.frame = NSRect(x:segment/2,y:3,width:segment/2-3,height:32)
-        listTitle.frame = NSRect(x:inset-1,y:h-93,width:bar,height:34)
-        count.frame = NSRect(x:inset,y:h-114,width:bar,height:20)
-        searchBar.frame = NSRect(x:inset,y:h-160,width:bar,height:36)
-        search.frame = NSRect(x:8,y:6,width:bar-16,height:23)
-        let bottom: CGFloat = single ? 78 : 72
-        middleScroll.frame = NSRect(x:inset,y:bottom,width:bar,height:max(0,h-166-bottom))
-        let plus: CGFloat = single ? 54 : 46
+        collapse.frame = NSRect(x:inset,y:h-52,width:40,height:40)
+        options.frame = NSRect(x:mid-inset-40,y:h-52,width:40,height:40)
+        let segment: CGFloat = min(164,bar-96)
+        modes.frame = NSRect(x:floor((mid-segment)/2),y:h-53,width:segment,height:42)
+        memos.frame = NSRect(x:4,y:4,width:segment/2-4,height:34)
+        todos.frame = NSRect(x:segment/2,y:4,width:segment/2-4,height:34)
+        let countWidth = min(ceil(count.intrinsicContentSize.width)+4, floor(bar*0.45))
+        listTitle.frame = NSRect(x:inset+2,y:h-104,width:max(0,bar-countWidth-12),height:34)
+        listTitle.toolTip = listTitle.stringValue
+        count.frame = NSRect(x:mid-inset-countWidth-2,y:h-101,width:countWidth,height:20)
+        searchBar.frame = NSRect(x:inset,y:h-162,width:bar,height:42)
+        search.frame = NSRect(x:12,y:9,width:bar-24,height:23)
+        let bottom: CGFloat = h < 525 ? 64 : 82
+        middleScroll.frame = NSRect(x:inset,y:bottom,width:bar,height:max(0,h-168-bottom))
+        let plus: CGFloat = bottom-26
         create.frame = NSRect(x:floor((mid-plus)/2),y:13,width:plus,height:plus)
-        moveSelection.frame = NSRect(x:floor(mid/2)-57,y:17,width:114,height:38)
-        empty.frame = NSRect(x:inset,y:(h-115)/2,width:bar,height:23)
+        moveSelection.frame = NSRect(x:floor(mid/2)-57,y:(bottom-38)/2,width:114,height:38)
+        emptyLogo.frame = NSRect(x:floor((mid-64)/2),y:middleScroll.frame.midY,width:64,height:64)
+        empty.frame = NSRect(x:inset,y:middleScroll.frame.midY-38,width:bar,height:23)
         folders.tableColumns.first?.width = leftScroll.contentSize.width
         items.tableColumns.first?.width = middleScroll.contentSize.width
         refreshHighlight()
@@ -407,10 +450,11 @@ final class Library: Paper, NSTableViewDelegate, NSTableViewDataSource, NSSearch
             empty.stringValue = !search.stringValue.isEmpty ? "没有找到匹配项" :
                 (filter == .trash ? "最近删除为空" : (tasks ? "点下方 ＋ 新建待办" : "点下方 ＋ 新建备忘"))
             empty.isHidden = !entries.isEmpty
+            emptyLogo.isHidden = !entries.isEmpty
             memos.tint = tasks ? .clear : Ink.track
-            memos.contentTintColor = tasks ? Ink.muted : Ink.honey
+            memos.contentTintColor = Ink.text
             todos.tint = tasks ? Ink.track : .clear
-            todos.contentTintColor = tasks ? Ink.honey : Ink.muted
+            todos.contentTintColor = Ink.text
             let help = tasks ? "新建待办" : "新建备忘录"
             create.toolTip = help
             create.setAccessibilityLabel(help)

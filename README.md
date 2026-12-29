@@ -1,18 +1,42 @@
 # Jotfinch
 
-轻量的个人备忘录，适用于 macOS、Android 和浏览器，另有[鸿蒙原生预览版](apps/harmony/README.md)。断网时照常记录，联网后自动同步。一张清单可以贴在 Mac 桌面上，出门后用手机接着勾。
+**一篇备忘，两种读法。** 写旅行计划时，把散步路线和出发前的清单放在一起。临出门，切到「待办」就能逐项检查行李。勾完一项，原文里的圆圈也会打上勾。
 
-[打开网页版](https://jotfinch.aimo.plus) · [下载客户端](https://github.com/ximing/jotfinch/releases) · [同步协议](docs/protocol.md) · [验收场景](docs/acceptance.md)
+[打开网页版](https://jotfinch.aimo.plus/) · [下载最新版](https://github.com/ximing/jotfinch/releases/latest) · [图文介绍](https://www.ximing.ren/works/jotfinch/) · [自托管](apps/server/README.md)
 
-## 备忘和待办
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-dark.png">
+  <img src="docs/screenshots/mac.png" width="100%" alt="Mac 上的「周末去景德镇」，左侧是文件夹，中间是备忘列表，右侧是散步路线和出发清单">
+</picture>
 
-在 Mac、Android 和鸿蒙上切到「待办」，可直接查看笔记里的清单项。勾选后，原文中的对应项目也会更新。在 Android 和鸿蒙上拉开侧边栏，用文件夹整理笔记，把常用项置顶。在 Mac 上，点侧栏「文件夹」旁的 ＋ 或按 ⌘⇧N 新建文件夹。窗口缩窄时，可以收起侧栏，专注当前笔记。
+[Mac 浅色](docs/screenshots/mac.png) · [Mac 深色](docs/screenshots/mac-dark.png) · [Mac 待办](docs/screenshots/mac-tasks.png) · [Web 浅色](docs/screenshots/web.png) · [Web 深色](docs/screenshots/web-dark.png)
 
-| Mac 主窗口 | Android |
+## 从一篇旅行计划开始
+
+1. **写下路线。** 点 ＋ 新建备忘，第一行写「周末去景德镇」。在正文里记下住处和散步路线，把「订好返程车票」「相机电池充电」「带上轻便雨衣」设为核对清单。
+2. **出门前看待办。** 切到「待办」，就能看到多篇备忘里的清单项。选中「旅行」文件夹可缩小范围。点圆圈勾选，点文字回到原文。
+3. **换台设备接着记。** 在 Mac、Android、鸿蒙或 Web 登录同一账号，等修改同步后，就能在手机上继续勾选。断网时先保存在当前设备，联网后自动同步。
+
+![Web 待办视图，左边汇集不同备忘的清单，右边显示「相机电池充电」所在的旅行计划](docs/screenshots/web-tasks.png)
+
+| 手机浏览器 · 备忘列表 | 手机浏览器 · 勾选后 | Mac · 窄窗编辑 |
+| --- | --- | --- |
+| <img src="docs/screenshots/web-phone.png" width="230" alt="手机浏览器中的备忘卡片"> | <img src="docs/screenshots/web-editor.png" width="230" alt="手机浏览器里已勾选相机电池充电"> | <img src="docs/screenshots/mac-editor.png" width="217" alt="Mac 窄窗中的两行工具栏与旅行计划"> |
+
+## 选择客户端
+
+| 平台 | 使用方式 |
 | --- | --- |
-| <img src="docs/screenshots/mac.png" width="630" alt="Mac 分类、列表和编辑器"> | <img src="docs/screenshots/android-light.png" width="175" alt="Android 浅色界面"> |
+| [macOS 14+](apps/mac/README.md) | 下载 [Apple Silicon](https://github.com/ximing/jotfinch/releases/latest/download/Jotfinch-macOS-arm64.dmg) 或 [Intel](https://github.com/ximing/jotfinch/releases/latest/download/Jotfinch-macOS-x86_64.dmg) 版。使用固定自签证书，未经 Apple 公证，首次打开、升级或访问钥匙串时系统可能要求授权 |
+| [Android 8.0+](apps/android/README.md) | [下载签名 APK](https://github.com/ximing/jotfinch/releases/latest/download/Jotfinch-Android.apk)，仅支持 arm64-v8a。已有正式签名版可覆盖升级。系统调度后台同步，打开应用时也会检查未发送的修改 |
+| [HarmonyOS 6.0.2+](apps/harmony/README.md) | 手机、折叠屏和平板原生预览版。用 DevEco Studio 打开 `apps/harmony`，按[真机签名说明](apps/harmony/README.md#真机签名)构建。已在 MatePad 验证调试签名 |
+| [浏览器](https://jotfinch.aimo.plus/) | 首次打开需联网，缓存完成后可离线编辑。清除网站数据会移除还没传到服务端的内容 |
 
-[Mac 深色外观](docs/screenshots/mac-dark.png) · [Mac 窄窗](docs/screenshots/mac-narrow.png) · [Mac 文件夹](docs/screenshots/mac-drawer.png) · [Android 侧边栏](docs/screenshots/android-drawer.png)
+| Android · 备忘列表 | 鸿蒙 · 折叠屏展开后的双栏预览 |
+| --- | --- |
+| <img src="docs/screenshots/android-light.png" width="194" alt="Android 原生备忘列表"> | <img src="apps/harmony/docs/fold.jpg" width="472" alt="鸿蒙折叠屏上并排显示备忘列表和沿河骑行计划"> |
+
+[Android 侧边栏](docs/screenshots/android-drawer.png) · [鸿蒙手机](apps/harmony/docs/phone.jpg) · [鸿蒙平板](apps/harmony/docs/tablet.jpg) · [Mac 文件夹](docs/screenshots/mac-drawer.png)
 
 ## 从图片、链接开始记录
 
@@ -25,7 +49,7 @@
 
 ## 整理、找回与导出
 
-搜索结果会高亮命中的文字，打开后可定位到原文。各端都支持多选移动备忘。在 Mac 上可直接把卡片拖到文件夹。在 Android 和鸿蒙上，右滑卡片可置顶或取消置顶，左滑移入「最近删除」，误删后可从侧栏恢复。
+在 Mac 上，点「文件夹」旁的 ＋ 或按 ⌘⇧N 新建文件夹。搜索结果会高亮命中的文字，打开后可定位到原文。各端都支持多选移动备忘。在 Mac 上可直接把卡片拖到文件夹。在 Android 和鸿蒙上，右滑卡片可置顶或取消置顶，左滑移入「最近删除」，误删后可从侧栏恢复。
 
 每篇备忘最多保留 20 个本机历史版本，按账号隔离。连续输入会合并记录。恢复前会保留当前内容，恢复后的正文按正常流程同步。历史版本只保存在发生编辑的设备上。
 
@@ -49,18 +73,9 @@
 
 **自签版从 Jotfinch 内添加小组件。** 当前版本不支持从 macOS 系统小组件图库添加。独立 [WidgetKit 开发扩展](apps/mac/Widget/README.md) 及其构建验证保留在源码中。
 
-## 开始使用
-
-直接新建笔记，第一行就是标题。支持加粗、字号、段落样式、列表、勾选和图片。笔记先写到当前设备。看到“已存本机”时，修改可能还没传给其他设备。
-
-- [**macOS 14 及以上**](apps/mac/README.md) 选择对应芯片的 DMG。Mac 安装包使用 [Jotfinch 固定自签证书](apps/mac/README.md)，未经 Apple 公证。首次打开、升级或访问钥匙串时，系统仍可能要求授权。
-- [**Android 8.0 及以上，仅支持 arm64-v8a**](apps/android/README.md)。下载签名安装包 `Jotfinch-Android.apk` 前请确认设备系统支持 64 位 ARM 应用。已有正式签名版本可直接覆盖升级。后台同步由系统调度，打开应用也会检查未发送的内容。
-- [**HarmonyOS 6.0.2 及以上**](apps/harmony/README.md) 原生预览版，支持手机、折叠屏和平板。已在 MatePad 上验证调试签名。用 DevEco Studio 打开 `apps/harmony`，或按[真机签名说明](apps/harmony/README.md#真机签名)构建。
-- **Web** 默认使用 [jotfinch.aimo.plus](https://jotfinch.aimo.plus)，也可自托管。首次打开需联网，缓存完成后可离线编辑。清除网站数据会移除还没传到服务端的内容。
-
-![浏览器中的 Jotfinch 旅行笔记](docs/screenshots/web.png)
-
 ## 统一登录与同步
+
+**「已存本机」表示修改已写到这台设备。** 换机或清除应用数据之前，先确认显示「已同步」。如果只用本机空间，请先导出备份。
 
 打开账号设置，选择「统一登录」。Mac 用户可在「设置」的「账号与同步」中登录，登录后点「管理账号」切换账号或退出。使用已有的 Aimo 账号，首次成功后会自动创建独立笔记空间。Mac、Android、鸿蒙与 Web 登录同一账号即可同步。应用内不开放注册。
 
@@ -71,6 +86,8 @@
 自托管请查看[部署说明](apps/server/README.md)。服务端支持 SQLite 和 PostgreSQL，图片可接入 S3 兼容的私有存储。文字与清单可独立同步。请使用可信服务端，服务器能读取笔记内容。
 
 ## 技术结构
+
+[同步协议](docs/protocol.md) · [验收场景](docs/acceptance.md) · [服务端部署与备份](apps/server/README.md)
 
 | 目录 | 用途 |
 | --- | --- |

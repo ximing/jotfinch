@@ -9,9 +9,21 @@ final class NoteSheet: Paper {
     let body: BodyView
     private let scroll = NSScrollView()
     private let stamp = label("", 12, Ink.muted)
+    private var fullStamp = ""
+    private var shortStamp = ""
     private let status = label("已存本机", 11, Ink.muted)
     private let placeholder = EditorPlaceholder(labelWithString:"写下第一行…")
-    private let actions = NSStackView()
+    private var writing = [Tool]()
+    private var actions = [Tool]()
+    private let separator = Paper(Ink.line)
+    var hasSidebar = false {
+        didSet { if hasSidebar != oldValue { updateStatus() } }
+    }
+    private static let timestamp: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy年M月d日 HH:mm"
+        return formatter
+    }()
     private let compact: Bool
     private unowned let host: App
     let scope: UUID
@@ -25,7 +37,7 @@ final class NoteSheet: Paper {
     }
     private lazy var pin = Tool("pin","置顶") { [weak self] _ in self?.update { $0.pinned.toggle() } }
     private lazy var desk = Tool("rectangle.on.rectangle","贴到桌面") { [weak self] _ in self?.toggleDesktop() }
-    private lazy var versions = Tool("clock.arrow.circlepath","历史版本与导出") { [weak self] sender in
+    private lazy var versions = Tool("square.grid.2x2","历史版本与导出") { [weak self] sender in
         guard let self else { return }
         let menu = NSMenu()
         menu.addItem(Choice("历史版本…") { [weak self] in
@@ -56,33 +68,36 @@ final class NoteSheet: Paper {
         placeholder.textColor = .placeholderTextColor
         placeholder.isSelectable = false
         if compact { placeholder.font = .systemFont(ofSize: 18) }
-        actions.orientation = .horizontal
-        actions.spacing = compact ? 1 : 5
-        if !compact { actions.addArrangedSubview(pin) }
-        actions.addArrangedSubview(Tool("textformat", "文字样式") { [weak self] sender in self?.formats(sender) })
-        actions.addArrangedSubview(Tool("checklist", "核对清单") { [weak self] _ in self?.format(.check) })
-        if !compact {
-            actions.addArrangedSubview(Tool("photo", "插入图片") { [weak self] _ in self?.pickImage() })
-            actions.addArrangedSubview(Tool("folder", "移动到文件夹") { [weak self] button in
-                guard let self else { return }
-                button.show(self.host.folderMenu(for:self))
-            })
-        } else {
-            actions.addArrangedSubview(Tool("arrow.up.right.square", "在主窗口打开") { [weak self] _ in
+        let style = Tool("textformat", "文字样式") { [weak self] sender in self?.formats(sender) }
+        let check = Tool("checklist", "核对清单") { [weak self] _ in self?.format(.check) }
+        if compact {
+            actions = [style,check,Tool("arrow.up.right.square", "在主窗口打开") { [weak self] _ in
                 guard let self else { return }
                 self.host.reveal(self.note)
-            })
-        }
-        actions.addArrangedSubview(versions)
-        if compact { actions.addArrangedSubview(desk) }
-        else {
+            },versions,desk]
+        } else {
+            writing = [
+                style,
+                Tool("bold","加粗 (⌘B)") { [weak self] _ in self?.body.mark() },
+                Tool("list.bullet","项目符号列表") { [weak self] _ in self?.format(.bullet) },
+                Tool("list.number","编号列表") { [weak self] _ in self?.format(.ordered) },
+                check,
+                Tool("photo","插入图片") { [weak self] _ in self?.pickImage() },
+                Tool("arrow.uturn.backward.circle","撤销 (⌘Z)") { [weak self] _ in self?.body.undoEdit() },
+                Tool("arrow.uturn.forward.circle","重做 (⇧⌘Z)") { [weak self] _ in self?.body.undoEdit(redo:true) }
+            ]
+            let move = Tool("folder","移动到文件夹") { [weak self] button in
+                guard let self else { return }
+                button.show(self.host.folderMenu(for:self))
+            }
+            actions = [pin,move,trash,versions]
+            addSubview(separator)
             addSubview(back)
             addSubview(attach)
             attach.tint = Ink.select
             attach.contentTintColor = Ink.honey
         }
-        if !compact { actions.addArrangedSubview(trash) }
-        addSubview(actions)
+        for tool in writing + actions { addSubview(tool) }
         body.onChange = { [weak self] blocks in self?.update { $0.blocks = blocks } }
         body.onCommit = { [weak self] in
             guard let self else { return }
@@ -115,25 +130,50 @@ final class NoteSheet: Paper {
 
     override func layout() {
         super.layout()
-        let header: CGFloat = compact ? 38 : 54
-        let inset: CGFloat = compact ? 12 : 22
-        let width = actions.fittingSize.width
-        actions.frame = NSRect(x: bounds.width-inset-width, y: bounds.height - header + (header-30)/2, width: width, height: 30)
-        let leading = showsBack ? 46 : inset
-        let footer: CGFloat = compact ? 29 : 48
-        let attachWidth: CGFloat
-        if !compact {
-            back.isHidden = !showsBack
-            back.frame = NSRect(x:8,y:bounds.height-header+(header-30)/2,width:30,height:30)
-            attachWidth = max(106, ceil(attach.fittingSize.width))
-            attach.frame = NSRect(x:bounds.width-16-attachWidth,y:9,width:attachWidth,height:31)
-        } else {
-            attachWidth = 0
+        let w = bounds.width, h = bounds.height
+        let inset: CGFloat = compact ? 12 : 16
+        let step = compact ? 31 : min(41, max(30, floor((w-32)/12)))
+        let end = w - (compact ? 12 : 10)
+        let right = end - CGFloat(actions.count)*step
+        let y = h - (compact ? 34 : 44)
+        for (i,tool) in actions.enumerated() {
+            tool.frame = NSRect(x:right+CGFloat(i)*step,y:y,width:30,height:30)
         }
-        let timeWidth = max(0,bounds.width-leading-width-inset-5)
-        stamp.isHidden = timeWidth < 94 && !compact
-        stamp.frame = NSRect(x:leading, y: bounds.height - header + (header-18)/2, width: timeWidth, height:18)
-        scroll.frame = NSRect(x:0,y:footer,width:bounds.width,height:max(0,bounds.height-header-footer))
+        let footer: CGFloat = compact ? 29 : 48
+        let header: CGFloat
+        let attachWidth: CGFloat
+        if compact {
+            stamp.frame = NSRect(x:inset,y:h-28,width:max(0,right-inset-4),height:18)
+            header = 38
+            attachWidth = 0
+        } else {
+            // Detached editors and the one-column layout keep every action on screen.
+            let separate = showsBack || w < 400
+            let stride = separate ? min(41, floor((w-22)/8)) : step
+            let start = separate ? floor((w-stride*8)/2) : 11
+            let toolY = separate ? y-40 : y
+            for (i,tool) in writing.enumerated() {
+                tool.frame = NSRect(x:start+CGFloat(i)*stride+(i >= 6 ? 8:0),y:toolY,width:30,height:30)
+            }
+            separator.frame = NSRect(x:start+6*stride+floor((38-stride)/2),y:toolY+6,width:1,height:18)
+            back.isHidden = !showsBack
+            back.frame = NSRect(x:8,y:y,width:30,height:30)
+            header = separate ? 95 : 83
+            stamp.alignment = separate ? .left : .center
+            let leading: CGFloat = showsBack ? 44 : inset
+            stamp.frame = separate
+                ? NSRect(x:leading,y:y+6,width:max(0,right-leading-5),height:18)
+                : NSRect(x:inset,y:h-79,width:max(0,w-2*inset),height:18)
+            let label = stamp.frame.width < 200 ? shortStamp : fullStamp
+            if stamp.stringValue != label { stamp.stringValue = label }
+            attachWidth = max(106, ceil(attach.fittingSize.width))
+            attach.frame = NSRect(x:w-16-attachWidth,y:9,width:attachWidth,height:31)
+            let margin = max(28, min(78, floor(w*0.075)))
+            if body.textContainerInset.width != margin {
+                body.textContainerInset = NSSize(width:margin,height:10)
+            }
+        }
+        scroll.frame = NSRect(x:0,y:footer,width:w,height:max(0,h-header-footer))
         // NSTextView starts at a nonzero intrinsic width while its clip view
         // is still zero-sized. Fit it explicitly on every column transition.
         let clip = scroll.contentView
@@ -147,13 +187,16 @@ final class NoteSheet: Paper {
         if clip.bounds.minX != 0 { clip.scroll(to:NSPoint(x:0,y:clip.bounds.minY)) }
         let statusRight = compact ? inset : (16 + attachWidth + 10)
         status.frame = NSRect(x:inset,y:(footer-16)/2,width:max(0,bounds.width-inset-statusRight),height:16)
-        placeholder.frame = NSRect(x: body.textContainerInset.width+5, y:scroll.frame.maxY - (compact ? 34:50), width:bounds.width-80,height:compact ? 24 : 32)
+        let indent = body.blocks.first?.type == .check ? body.listIndent : 0
+        placeholder.frame = NSRect(x:body.textContainerInset.width+5+indent,y:scroll.frame.maxY - (compact ? 34:42),
+                                   width:max(0,w-2*body.textContainerInset.width-10-indent),height:compact ? 24 : 32)
     }
 
     override func draw(_ rect: NSRect) {
         super.draw(rect)
-        NSColor.separatorColor.withAlphaComponent(0.35).setFill()
-        NSRect(x: compact ? 12:18, y:scroll.frame.maxY, width:bounds.width-(compact ? 24:36), height:1).fill()
+        guard compact else { return }
+        Ink.line.setFill()
+        NSRect(x:12,y:scroll.frame.maxY,width:bounds.width-24,height:1).fill()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -162,7 +205,16 @@ final class NoteSheet: Paper {
         else { window?.makeFirstResponder(body) }
     }
 
-    func setStatus(_ value: String) { status.stringValue = value }
+    func setStatus(_ value: String) {
+        status.stringValue = value
+        status.toolTip = value
+        updateStatus()
+    }
+
+    private func updateStatus() {
+        // Errors and pending changes must remain legible even with the sidebar open.
+        status.isHidden = hasSidebar && ["已同步","已存本机","仅存本机"].contains(status.stringValue)
+    }
 
     func present(_ n: Note) {
         let changed = n.id != note.id
@@ -181,11 +233,26 @@ final class NoteSheet: Paper {
     func updateToolbar() {
         body.isEditable = !note.deleted
         let date = Date(timeIntervalSince1970: Double(note.updatedAt)/1000)
-        stamp.stringValue = DateFormatter.localizedString(from: date, dateStyle: compact ? .none : .short, timeStyle:.short)
+        if compact {
+            stamp.stringValue = DateFormatter.localizedString(from:date,dateStyle:.none,timeStyle:.short)
+        } else {
+            let folder = note.deleted ? "最近删除" : note.folder
+            let time = Self.timestamp.string(from:date)
+            let suffix = folder.isEmpty ? "" : "   │   " + folder
+            if fullStamp != time + suffix {
+                fullStamp = time + suffix
+                shortStamp = String(time.suffix(5)) + suffix
+                stamp.toolTip = fullStamp
+                needsLayout = true
+            }
+        }
         pin.image = icon(note.pinned ? "pin.fill" : "pin", "置顶")
-        pin.contentTintColor = note.pinned ? Ink.honey : Ink.text
+        pin.contentTintColor = note.pinned ? Ink.check : Ink.text
+        pin.toolTip = note.pinned ? "取消置顶" : "置顶"
+        pin.setAccessibilityLabel(pin.toolTip)
         trash.image = icon(note.deleted ? "arrow.uturn.backward" : "trash", note.deleted ? "恢复" : "移至最近删除")
         trash.toolTip = note.deleted ? "恢复" : "移至最近删除"
+        trash.setAccessibilityLabel(trash.toolTip)
         let onDesk = host.panels[note.id] != nil
         desk.contentTintColor = onDesk ? Ink.honey : Ink.text
         desk.image = icon(compact ? "xmark" : (onDesk ? "rectangle.on.rectangle.fill" : "rectangle.on.rectangle"))
@@ -198,13 +265,14 @@ final class NoteSheet: Paper {
             attach.isEnabled = !note.deleted && note.hasContent
             if titleChanged { needsLayout = true }
         }
-        for case let tool as Tool in actions.arrangedSubviews {
+        for tool in writing + actions {
             tool.isEnabled = !note.deleted || tool === trash || tool === versions
         }
         if !note.hasContent && note.rev == 0 { pin.isEnabled = false; trash.isEnabled = false; desk.isEnabled = false }
         versions.isEnabled = note.hasContent || note.rev > 0
         let task = body.blocks.first?.type == .check
-        placeholder.stringValue = task ? "输入待办…" : "写下第一行…"
+        let prompt = task ? "输入待办…" : "写下想法…"
+        if placeholder.stringValue != prompt { placeholder.stringValue = prompt; needsLayout = true }
         placeholder.font = .systemFont(ofSize:task ? (compact ? 14 : 16) : (compact ? 18 : 25),weight:.medium)
         placeholder.isHidden = !body.string.isEmpty || !(task || body.blocks.first?.type == .title)
     }

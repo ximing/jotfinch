@@ -2,19 +2,27 @@
 
 macOS 14 或更高版本，Intel 与 Apple Silicon。应用通过系统 AppKit、SQLite、钥匙串和 URLSession 实现，无外部 Swift 包依赖。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/screenshots/mac-dark.png">
+  <img src="../../docs/screenshots/mac.png" width="100%" alt="Jotfinch 主窗口，文件夹、备忘列表和编辑器并排显示">
+</picture>
+
 ## 浏览、分类和编辑
 
-窗口宽度可缩至 340 点。宽窗并排显示文件夹、备忘列表和正文，中等宽度保留列表与正文，窄窗一次显示一页。点击左上角按钮展开文件夹，点按钮或右侧遮罩即可收起。打开正文后点左上角返回或按 ⌘[。缩放过程中使用同一个编辑器，保留正文、光标及撤销记录。
+点小雀标志右侧的外观按钮，可在跟随系统、浅色和深色之间切换。旁边的按钮可以收起侧栏。窗口宽度可缩至 340 点。宽窗并排显示文件夹、备忘列表和正文，中等宽度保留列表与正文，窄窗一次显示一页。点击左上角按钮展开文件夹，点按钮或右侧遮罩即可收起。打开正文后点左上角返回或按 ⌘[。缩放过程中使用同一个编辑器，保留正文、光标及撤销记录。
 
 <p>
   <img src="../../docs/screenshots/mac-narrow.png" width="260" alt="窄窗备忘列表">
   <img src="../../docs/screenshots/mac-drawer.png" width="260" alt="文件夹抽屉">
+  <img src="../../docs/screenshots/mac-editor.png" width="229" alt="窄窗里的编辑工具栏">
 </p>
 
 - 从“全部备忘”开始，左栏可查看已置顶、最近删除和各文件夹的数量。未分类的备忘收在“默认”。点侧栏“文件夹”标题旁的 ＋ 或按 ⌘⇧N，即可创建并进入空文件夹。
 - 右键文件夹或点“编辑”后选铅笔可重命名。点正文上方的文件夹按钮或右键列表卡片可移动笔记。空文件夹只保存在当前账号的本机资料库里。重命名会更新本机已加载的未删除笔记，并照常排队同步。其他设备通过收到的笔记识别文件夹。
 - 切到“待办”查看当前范围的清单项。点击圆圈切换完成状态，点击文字定位原文。未完成项排在前面，空白行保留在正文里。底部 ＋ 按当前标签新建备忘或待办。也可以按 ⌘N 新建备忘、⌘⌥N 新建待办、⌘F 搜索本机内容。
-- 在编辑器选中文字按 ⌘B 加粗，⌘⇧L 切换核对清单。点击 Aa 调整段落、列表或字号。
+- 在编辑器按 ⌘B 加粗，⌘⇧L 切换核对清单。点 Aa 调整段落或字号，也可以在工具栏直接切换列表、插图、撤销或重做。窄窗把编辑工具放在第二行。右上角四点菜单可查看历史版本或导出当前备忘。
+
+![待办列表和原文并排显示](../../docs/screenshots/mac-tasks.png)
 
 ## 图片、搜索和批量整理
 
@@ -24,7 +32,7 @@ macOS 14 或更高版本，Intel 与 Apple Silicon。应用通过系统 AppKit�
 - 方向正常、单张不超过 10 MiB 的 PNG、JPEG、WebP 保留原文件内容。其他方向、较大图片以及 TIFF、HEIC、HEIF、BMP 会按需纠正方向，转换为长边最多 4096 像素、单张不超过 10 MiB 的 PNG 或 JPEG。单张输入超过 64 MiB 或 6400 万像素时无法导入。混入非图片文件会取消整批导入。离线仍可插图，联网后自动补传。
 - 按 ⌘F 搜索正文和图片文字。Mac 会通过 Vision 在本机后台识别已下载的图片。首次识别可能需要等待，识别结果只留在当前账号的本机资料库。点击搜索结果会定位并高亮对应文字或图片。
 
-![离线识图搜索与原文定位](../../docs/screenshots/mac-ocr.png)
+[查看离线识图与原文定位示例（早期界面）](../../docs/screenshots/mac-ocr.png)
 
 在备忘列表中拖动卡片到文件夹即可移动。按住 ⌘ 点击可逐条选择，按住 ⇧ 点击可连续选择。多选后可整组拖动、点“移动所选”，或右键选择移动、导出。首段为图片的卡片会显示本机缩略图。
 
@@ -75,8 +83,8 @@ macOS 14 或更高版本，Intel 与 Apple Silicon。应用通过系统 AppKit�
 swift test
 JF_TEST_VISION=1 swift test --filter VisionSmokeTests
 swift run
-VERSION=0.4.4 BUILD_NUMBER=404 ./scripts/build-dmg.sh arm64
-VERSION=0.4.4 BUILD_NUMBER=404 ./scripts/build-dmg.sh x86_64
+VERSION=0.4.5 BUILD_NUMBER=405 ./scripts/build-dmg.sh arm64
+VERSION=0.4.5 BUILD_NUMBER=405 ./scripts/build-dmg.sh x86_64
 ~~~
 
 本地开发脚本生成 dist 下的临时签名开发包。正式安装包使用 Jotfinch 固定自签证书，未做 Developer ID 签名或 Apple 公证。首次打开、升级或访问钥匙串时，系统仍可能要求授权。正式代码签名证书的 SHA-256 指纹为 `c3aa0f3a354286f00aab33b9509b88f92ceb01f430cfd9fdda9f4c414ddddf1a`。

@@ -162,7 +162,7 @@ final class TickButton: NSButton {
             check.lineWidth = 2
             check.lineCapStyle = .round
             check.lineJoinStyle = .round
-            NSColor.white.setStroke()
+            Ink.checkInk.setStroke()
             check.stroke()
         } else {
             (isHighlighted ? Ink.check : Ink.muted).setStroke()
@@ -187,8 +187,8 @@ final class NoteRow: NSTableCellView {
     override init(frame: NSRect) {
         super.init(frame:frame)
         [titleLabel,detail,date,pin,tick,thumbnail].forEach { addSubview($0) }
-        pin.image = icon("pin.fill","置顶",size:12)
-        pin.contentTintColor = Ink.honey
+        pin.image = icon("pin","置顶",size:11)
+        pin.contentTintColor = Ink.muted
         thumbnail.imageScaling = .scaleProportionallyUpOrDown
         thumbnail.wantsLayer = true
         thumbnail.layer?.cornerRadius = 6
@@ -249,6 +249,7 @@ final class NoteRow: NSTableCellView {
         let card = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:5),xRadius:16,yRadius:16)
         (selected ? Ink.select : Ink.card).setFill()
         card.fill()
+        guard tick.isHidden else { return }
         accent.setFill()
         NSBezierPath(roundedRect:NSRect(x:15,y:bounds.midY+3,width:3,height:15),xRadius:1.5,yRadius:1.5).fill()
     }
@@ -262,15 +263,15 @@ final class NoteRow: NSTableCellView {
         tick.frame = NSRect(x:20,y:mid-16,width:31,height:32)
         titleLabel.frame = NSRect(x:x,y:mid,width:max(0,right-x-(pin.isHidden ? 0:19)),height:22)
         pin.frame = NSRect(x:right-14,y:mid+4,width:14,height:14)
-        let dateWidth = max(43,ceil(date.intrinsicContentSize.width)+6)
+        let dateWidth = ceil(date.intrinsicContentSize.width)+7
         date.frame = NSRect(x:x,y:mid-21,width:dateWidth,height:18)
-        let start = date.isHidden ? x : date.frame.maxX+7
+        let start = date.isHidden ? x : date.frame.maxX+2
         detail.frame = NSRect(x:start,y:mid-21,width:max(0,right-start),height:18)
     }
 }
 
 final class FolderRow: NSTableCellView {
-    private let name = label("",14,Ink.text,weight:.medium)
+    private let name = label("",15,Ink.text,weight:.medium)
     private let total = label("",13,Ink.muted)
     private let sign = NSImageView()
     private lazy var edit = Pill("",symbol:"pencil",help:"重命名文件夹") { [weak self] _ in self?.rename?() }
@@ -330,7 +331,7 @@ final class FolderHeading: NSTableCellView {
 
     init(editing: Bool, canEdit: Bool, add: @escaping () -> Void, toggleEditing: @escaping () -> Void) {
         edit = Pill(editing ? "完成" : "编辑",help:editing ? "完成编辑" : "编辑文件夹名称") { _ in toggleEditing() }
-        create = Pill("",symbol:"plus",help:"新建文件夹") { _ in add() }
+        create = Pill("",symbol:"folder.badge.plus",help:"新建文件夹") { _ in add() }
         super.init(frame:.zero)
         edit.isHidden = !canEdit
         edit.horizontalPadding = 6
