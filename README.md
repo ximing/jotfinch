@@ -2,7 +2,9 @@
 
 **一篇备忘，两种读法。** 写旅行计划时，把散步路线和出发前的清单放在一起。临出门，切到「待办」就能逐项检查行李。勾完一项，原文里的圆圈也会打上勾。
 
-[打开网页版](https://jotfinch.aimo.plus/) · [下载最新版](https://github.com/ximing/jotfinch/releases/latest) · [图文介绍](https://www.ximing.ren/works/jotfinch/) · [自托管](apps/server/README.md)
+**[打开网页版](https://jotfinch.aimo.plus/)** · [下载 Mac 和 Android 版](https://github.com/ximing/jotfinch/releases/latest) · [鸿蒙原生版](apps/harmony/README.md) · [多端图集](https://ximing.ren/works/jotfinch/) · [自托管](apps/server/README.md)
+
+手机、折叠屏和电脑登录同一账号后，可以接着编辑这份清单。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-dark.png">
